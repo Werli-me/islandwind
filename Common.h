@@ -42,6 +42,7 @@
 #include <iomanip>
 #include <algorithm>
 #include <fstream>
+#include <mutex>
 
 #if defined(_MSVC_LANG) && _MSVC_LANG >= 201703L
 #define USE_SMTC 1
@@ -97,6 +98,7 @@ constexpr UINT ID_TRAY_TOGGLE = 2002;
 constexpr UINT ID_TRAY_SETTINGS = 2003;
 constexpr UINT ID_TRAY_GAMEMODE = 2004;
 constexpr int HOTKEY_GAMEMODE_ID = 9001;
+constexpr int HOTKEY_TUCK_ID = 9002;
 
 inline NOTIFYICONDATAW g_nid = {};
 
@@ -235,12 +237,15 @@ inline void ResetTabOrder() {
     g_cfg.tabEnabled[0] = true;
 }
 
+inline std::atomic<bool> g_discordActive{ false };
+
 inline std::vector<Tab> GetVisibleTabs() {
     std::vector<Tab> out;
     out.push_back(Tab::Music);
     for (int i = 0; i < kCustomTabCount; ++i) {
         int id = g_cfg.tabOrder[i];
         if (id >= 1 && id <= kCustomTabCount && g_cfg.tabEnabled[id]) {
+            if (id == static_cast<int>(Tab::Discord)) continue;
             out.push_back(static_cast<Tab>(id));
         }
     }
@@ -303,6 +308,8 @@ struct RuntimeExtras {
 } g_extras;
 
 struct IslandState {
+    bool isTucked = false;
+    bool isMusicMenuOpen = false;
     bool isHovered = false;
     bool rawCursorInside = false;
     ULONGLONG hoverEnterTick = 0;
@@ -849,7 +856,8 @@ inline std::wstring GetSessionDurationString() {
 }
 
 inline float TargetHeightForTab(Tab t) {
-    return (t == Tab::Music) ? ISLAND_H_SHORT : ISLAND_H_TALL;
+    if (t == Tab::Music) return g_state.isMusicMenuOpen ? 224.0f : ISLAND_H_SHORT;
+    return ISLAND_H_TALL;
 }
 
 inline bool IsAnyTypingActive() {
@@ -869,6 +877,14 @@ inline float CalcGameHudCompactWidth() {
 }
 
 inline void UpdateTargets() {
+    if (g_state.isTucked) {
+        g_state.targetW = 92.0f;
+        g_state.targetH = 6.0f;
+        g_state.targetR = 3.0f;
+        g_state.isAnimating = true;
+        return;
+    }
+
     if (g_state.isHovered || IsAnyTypingActive() || g_state.isDraggingVolume ||
         g_state.isDraggingTimeline || g_state.isDraggingDiscordVol || g_state.isDragOver ||
         g_phoneEvent.hasActiveEvent || g_state.isDraggingWindow || g_state.isDraggingTabOnIsland) {
@@ -959,12 +975,18 @@ inline void SetTypingMode(HWND hwnd, bool enable) {
     SetWindowInputFocus(hwnd, enable);
 }
 
+inline D2D1_RECT_F GetTuckBtnRect() {
+    float right = IslandLeft() + g_state.curW;
+    float top = ISLAND_TOP;
+    return D2D1::RectF(right - 34.0f, top + 9.0f, right - 12.0f, top + 35.0f);
+}
+
 inline D2D1_RECT_F GetTabRect(int index, int count = 0) {
     if (count <= 0) count = static_cast<int>(GetVisibleTabs().size());
     count = std::max(1, count);
     float left = IslandLeft();
     float top = ISLAND_TOP;
-    float innerWidth = g_state.curW - 24.0f;
+    float innerWidth = g_state.curW - 48.0f; // 12 слева + 36 справа под кнопку «⌃»
     float tabW = innerWidth / static_cast<float>(count);
     float tabLeft = left + 12.0f + index * tabW;
     return D2D1::RectF(tabLeft + 1.0f, top + 9.0f, tabLeft + tabW - 1.0f, top + 35.0f);

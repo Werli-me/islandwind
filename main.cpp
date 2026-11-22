@@ -5,451 +5,7 @@
 #include "MusicTab.h"
 #include "ShelfTab.h"
 #include "PhoneListener.h"
-#include <audiopolicy.h>
-
-// ============================================================================
-// МОДУЛЬ УПРАВЛЕНИЯ DISCORD (МИКРОФОН, НАУШНИКИ, ГРОМКОСТЬ DISCORD.EXE, ВЫХОД)
-// ============================================================================
-
-struct DiscordState {
-    bool isRunning = false;
-    bool micMuted = false;
-    bool deafened = false;
-    bool micWasMutedBeforeDeafen = false;
-    float discordVolume = 1.0f;
-    float micPeak = 0.0f;
-    bool isDraggingVol = false;
-} g_discord;
-
-// ============================================================================
-// НАТИВНЫЙ КЛИЕНТ DISCORD IPC (\\.\pipe\discord-ipc-0)
-// ============================================================================
-
-//struct DiscordIpcClient {
-//    HANDLE hPipe = INVALID_HANDLE_VALUE;
-//    bool connected = false;
-//    bool authorized = false;
-//    // Публичный Client ID приложения Discord (StreamKit / Overlay)
-//    const char* clientId = "207646673902501888";
-//
-//    bool Connect() {
-//        if (hPipe != INVALID_HANDLE_VALUE) return true;
-//
-//        for (int i = 0; i < 10; ++i) {
-//            wchar_t pipeName[64];
-//            swprintf_s(pipeName, L"\\\\.\\pipe\\discord-ipc-%d", i);
-//            hPipe = CreateFileW(pipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-//            if (hPipe != INVALID_HANDLE_VALUE) break;
-//        }
-//        if (hPipe == INVALID_HANDLE_VALUE) return false;
-//
-//        // Переводим пайп в неблокирующий режим чтения, чтобы не тормозить UI
-//        DWORD mode = PIPE_NOWAIT;
-//        SetNamedPipeHandleState(hPipe, &mode, nullptr, nullptr);
-//
-//        // Отправляем Handshake (Opcode = 0)
-//        std::string hs = std::string("{\"v\":1,\"client_id\":\"") + clientId + "\"}";
-//        if (!SendPacket(0, hs)) {
-//            Disconnect();
-//            return false;
-//        }
-//        connected = true;
-//        return true;
-//    }
-//
-//    void Disconnect() {
-//        if (hPipe != INVALID_HANDLE_VALUE) {
-//            CloseHandle(hPipe);
-//            hPipe = INVALID_HANDLE_VALUE;
-//        }
-//        connected = false;
-//        authorized = false;
-//    }
-//
-//    bool SendPacket(uint32_t opcode, const std::string& json) {
-//        if (hPipe == INVALID_HANDLE_VALUE) return false;
-//        struct Header {
-//            uint32_t op;
-//            uint32_t len;
-//        } hdr = { opcode, static_cast<uint32_t>(json.size()) };
-//
-//        DWORD written = 0;
-//        if (!WriteFile(hPipe, &hdr, sizeof(hdr), &written, nullptr) || written != sizeof(hdr)) {
-//            Disconnect();
-//            return false;
-//        }
-//        if (!WriteFile(hPipe, json.data(), hdr.len, &written, nullptr) || written != hdr.len) {
-//            Disconnect();
-//            return false;
-//        }
-//        return true;
-//    }
-//
-//    // Запрос текущего состояния микрофона и наушников у Discord
-//    void RequestVoiceSettings() {
-//        if (!connected) return;
-//        SendPacket(1, "{\"cmd\":\"GET_VOICE_SETTINGS\",\"args\":{},\"nonce\":\"vs_get\"}");
-//    }
-//
-//    // Прямая установка mute / deaf через IPC (если авторизован)
-//    bool SetVoiceMuteDeaf(bool mute, bool deaf) {
-//        if (!connected || !authorized) return false;
-//        std::string cmd = std::string("{\"cmd\":\"SET_VOICE_SETTINGS\",\"args\":{\"mute\":") +
-//            (mute ? "true" : "false") + ",\"deaf\":" + (deaf ? "true" : "false") +
-//            "},\"nonce\":\"vs_set\"}";
-//        return SendPacket(1, cmd);
-//    }
-//
-//    // Прямой выход из голосового канала через IPC (SELECT_VOICE_CHANNEL с channel_id: null)
-//    bool DisconnectVoiceChannel() {
-//        if (!connected || !authorized) return false;
-//        return SendPacket(1, "{\"cmd\":\"SELECT_VOICE_CHANNEL\",\"args\":{\"channel_id\":null},\"nonce\":\"vc_leave\"}");
-//    }
-//
-//    // Неблокирующее чтение ответов и событий из пайпа
-//    void PollIncoming() {
-//        if (!connected && !Connect()) return;
-//
-//        DWORD avail = 0;
-//        if (!PeekNamedPipe(hPipe, nullptr, 0, nullptr, &avail, nullptr) || avail < 8) return;
-//
-//        uint32_t op = 0, len = 0;
-//        DWORD readBytes = 0;
-//        if (!ReadFile(hPipe, &op, 4, &readBytes, nullptr) ||
-//            !ReadFile(hPipe, &len, 4, &readBytes, nullptr) || len == 0 || len > 65536) {
-//            Disconnect();
-//            return;
-//        }
-//
-//        std::string payload(len, '\0');
-//        if (!ReadFile(hPipe, payload.data(), len, &readBytes, nullptr)) {
-//            Disconnect();
-//            return;
-//        }
-//
-//        // Как только пришло событие READY — подписываемся на изменения VOICE_SETTINGS_UPDATE
-//        if (payload.find("\"evt\":\"READY\"") != std::string::npos) {
-//            RequestVoiceSettings();
-//            SendPacket(1, "{\"cmd\":\"SUBSCRIBE\",\"evt\":\"VOICE_SETTINGS_UPDATE\",\"args\":{},\"nonce\":\"sub_vs\"}");
-//        }
-//
-//        // Парсим реальный статус mute и deaf из JSON-ответа Discord
-//        if (payload.find("\"VOICE_SETTINGS") != std::string::npos || payload.find("\"vs_get\"") != std::string::npos) {
-//            if (payload.find("\"code\":") == std::string::npos) {
-//                authorized = true;
-//                size_t pDeaf = payload.find("\"deaf\":");
-//                if (pDeaf != std::string::npos) {
-//                    g_discord.deafened = (payload.compare(pDeaf + 7, 4, "true") == 0);
-//                }
-//                size_t pMute = payload.find("\"mute\":");
-//                if (pMute != std::string::npos) {
-//                    bool m = (payload.compare(pMute + 7, 4, "true") == 0);
-//                    g_discord.micMuted = m || g_discord.deafened;
-//                }
-//            }
-//        }
-//    }
-//} g_discordIpc;
-
-inline IAudioEndpointVolume* g_pMicVolume = nullptr;
-inline IAudioMeterInformation* g_pMicMeter = nullptr;
-
-inline void InitDiscordAudio() {
-    IMMDeviceEnumerator* pEnum = nullptr;
-    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
-        __uuidof(IMMDeviceEnumerator), (void**)&pEnum))) {
-        IMMDevice* pMic = nullptr;
-        if (SUCCEEDED(pEnum->GetDefaultAudioEndpoint(eCapture, eConsole, &pMic))) {
-            pMic->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_INPROC_SERVER, nullptr, (void**)&g_pMicVolume);
-            pMic->Activate(__uuidof(IAudioMeterInformation), CLSCTX_INPROC_SERVER, nullptr, (void**)&g_pMicMeter);
-            pMic->Release();
-        }
-        pEnum->Release();
-    }
-    if (g_pMicVolume) {
-        BOOL muted = FALSE;
-        if (SUCCEEDED(g_pMicVolume->GetMute(&muted))) g_discord.micMuted = (muted != FALSE);
-    }
-}
-
-inline void CleanupDiscordAudio() {
-    if (g_pMicMeter) { g_pMicMeter->Release(); g_pMicMeter = nullptr; }
-    if (g_pMicVolume) { g_pMicVolume->Release(); g_pMicVolume = nullptr; }
-}
-
-inline void PollDiscordMicLevel() {
-    if (g_pMicVolume) {
-        BOOL muted = FALSE;
-        if (SUCCEEDED(g_pMicVolume->GetMute(&muted))) {
-            g_discord.micMuted = (muted != FALSE);
-        }
-    }
-    if (g_pMicMeter && !g_discord.micMuted) {
-        float pk = 0.0f;
-        if (SUCCEEDED(g_pMicMeter->GetPeakValue(&pk))) {
-            g_discord.micPeak = Lerp(g_discord.micPeak, std::clamp(pk, 0.0f, 1.0f), 0.4f);
-        }
-    }
-    else {
-        g_discord.micPeak = 0.0f;
-    }
-}
-
-inline void SendChordKey(WORD vkMain, bool ctrl = true, bool shift = true, bool alt = false) {
-    auto sendKey = [](WORD vk, bool up) {
-        INPUT in = {};
-        in.type = INPUT_KEYBOARD;
-        in.ki.wVk = vk;
-        in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-        in.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0);
-        SendInput(1, &in, sizeof(INPUT));
-        };
-
-    if (ctrl)  sendKey(VK_LCONTROL, false);
-    if (shift) sendKey(VK_LSHIFT, false);
-    if (alt)   sendKey(VK_LMENU, false);
-    Sleep(15);
-
-    sendKey(vkMain, false);
-    Sleep(25);
-    sendKey(vkMain, true);
-    Sleep(15);
-
-    if (alt)   sendKey(VK_LMENU, true);
-    if (shift) sendKey(VK_LSHIFT, true);
-    if (ctrl)  sendKey(VK_LCONTROL, true);
-}
-
-// Поиск аудиосессии Discord.exe и управление громкостью собеседников отдельно от системы
-inline void SyncDiscordAppVolume(bool setNewVol, float newVol = 1.0f) {
-    IMMDeviceEnumerator* pEnum = nullptr;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
-        __uuidof(IMMDeviceEnumerator), (void**)&pEnum))) return;
-
-    IMMDevice* pRender = nullptr;
-    if (SUCCEEDED(pEnum->GetDefaultAudioEndpoint(eRender, eMultimedia, &pRender))) {
-        IAudioSessionManager2* pMgr = nullptr;
-        if (SUCCEEDED(pRender->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr, (void**)&pMgr))) {
-            IAudioSessionEnumerator* pSessEnum = nullptr;
-            if (SUCCEEDED(pMgr->GetSessionEnumerator(&pSessEnum))) {
-                int count = 0;
-                pSessEnum->GetCount(&count);
-                bool foundDiscord = false;
-
-                for (int i = 0; i < count; ++i) {
-                    IAudioSessionControl* pCtrl = nullptr;
-                    if (SUCCEEDED(pSessEnum->GetSession(i, &pCtrl))) {
-                        IAudioSessionControl2* pCtrl2 = nullptr;
-                        if (SUCCEEDED(pCtrl->QueryInterface(__uuidof(IAudioSessionControl2), (void**)&pCtrl2))) {
-                            DWORD pid = 0;
-                            pCtrl2->GetProcessId(&pid);
-                            if (pid != 0) {
-                                HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-                                if (hProc) {
-                                    wchar_t exePath[MAX_PATH] = {};
-                                    DWORD sz = MAX_PATH;
-                                    if (QueryFullProcessImageNameW(hProc, 0, exePath, &sz)) {
-                                        std::wstring pathStr(exePath);
-                                        for (auto& c : pathStr) c = towlower(c);
-                                        if (pathStr.find(L"discord.exe") != std::wstring::npos) {
-                                            foundDiscord = true;
-                                            ISimpleAudioVolume* pVol = nullptr;
-                                            if (SUCCEEDED(pCtrl2->QueryInterface(__uuidof(ISimpleAudioVolume), (void**)&pVol))) {
-                                                if (setNewVol) {
-                                                    float clamped = std::clamp(newVol, 0.0f, 1.0f);
-                                                    pVol->SetMasterVolume(clamped, nullptr);
-                                                    g_discord.discordVolume = clamped;
-                                                }
-                                                else if (!g_discord.isDraggingVol) {
-                                                    float curV = 1.0f;
-                                                    if (SUCCEEDED(pVol->GetMasterVolume(&curV))) {
-                                                        g_discord.discordVolume = curV;
-                                                    }
-                                                }
-                                                pVol->Release();
-                                            }
-                                        }
-                                    }
-                                    CloseHandle(hProc);
-                                }
-                            }
-                            pCtrl2->Release();
-                        }
-                        pCtrl->Release();
-                    }
-                }
-                g_discord.isRunning = foundDiscord;
-                pSessEnum->Release();
-            }
-            pMgr->Release();
-        }
-        pRender->Release();
-    }
-    pEnum->Release();
-}
-
-inline void ToggleDiscordMic() {
-    // Если мы были в полном муте (наушники выкл) и нажали на микрофон — Discord автоматически снимает и Deafen
-    if (g_discord.deafened) {
-        g_discord.deafened = false;
-        g_discord.micMuted = false;
-    }
-    else {
-        g_discord.micMuted = !g_discord.micMuted;
-    }
-
-    if (g_pMicVolume) {
-        g_pMicVolume->SetMute(g_discord.micMuted ? TRUE : FALSE, nullptr);
-    }
-    SendChordKey('M', true, true, false); // Ctrl + Shift + M
-    TriggerMiniBadge(g_discord.micMuted ? L"\U0001F399 MIC OFF" : L"\U0001F399 MIC ON", !g_discord.micMuted, 1800);
-}
-
-inline void ToggleDiscordDeafen() {
-    g_discord.deafened = !g_discord.deafened;
-
-    if (g_discord.deafened) {
-        // Запоминаем, был ли выключен микрофон до нажатия на наушники, и глушим его
-        g_discord.micWasMutedBeforeDeafen = g_discord.micMuted;
-        g_discord.micMuted = true;
-        if (g_pMicVolume) g_pMicVolume->SetMute(TRUE, nullptr);
-    }
-    else {
-        // При включении наушников обратно возвращаем микрофон в прежнее состояние (как это делает Discord)
-        g_discord.micMuted = g_discord.micWasMutedBeforeDeafen;
-        if (g_pMicVolume) g_pMicVolume->SetMute(g_discord.micMuted ? TRUE : FALSE, nullptr);
-    }
-
-    SendChordKey('D', true, true, false); // Ctrl + Shift + D
-    TriggerMiniBadge(g_discord.deafened ? L"\U0001F507 ЗВУК ВЫКЛ" : L"\U0001F50A ЗВУК ВКЛ", !g_discord.deafened, 1800);
-}
-
-inline void LeaveDiscordCall() {
-    SendChordKey('H', true, true, false);
-    TriggerMiniBadge(L"\U0001F4DE ОТКЛЮЧЕНО", false, 1800);
-}
-
-inline D2D1_RECT_F GetDiscordBtnRect(int idx) {
-    float left = IslandLeft() + 14.0f;
-    float right = IslandLeft() + g_state.curW - 14.0f;
-    float gap = 10.0f;
-    float w = (right - left - 2.0f * gap) / 3.0f;
-    float x = left + idx * (w + gap);
-    return D2D1::RectF(x, ISLAND_TOP + 92.0f, x + w, ISLAND_TOP + 162.0f);
-}
-
-inline D2D1_RECT_F GetDiscordVolSliderRect() {
-    float left = IslandLeft();
-    float right = left + g_state.curW;
-    return D2D1::RectF(left + 142.0f, ISLAND_TOP + 184.0f, right - 54.0f, ISLAND_TOP + 214.0f);
-}
-
-inline void UpdateDiscordVolFromMouse(HWND hwnd, int mouseX) {
-    D2D1_RECT_F r = GetDiscordVolSliderRect();
-    float t = std::clamp((mouseX - r.left) / (r.right - r.left), 0.0f, 1.0f);
-    SyncDiscordAppVolume(true, t);
-    RenderIsland(hwnd);
-}
-
-inline void DrawDiscordTab(float left, float top, float right, const POINT& mp) {
-    static ULONGLONG s_lastSync = 0;
-    ULONGLONG now = GetTickCount64();
-    if (now - s_lastSync > 1200) {
-        s_lastSync = now;
-        SyncDiscordAppVolume(false);
-    }
-
-    // Верхняя карточка: статус подключения и индикатор активации микрофона
-    D2D1_RECT_F hdrCard = D2D1::RectF(left + 14.0f, top + 42.0f, right - 14.0f, top + 82.0f);
-    g_pRT->FillRoundedRectangle(D2D1::RoundedRect(hdrCard, 12.0f, 12.0f), g_pBrushInputBg);
-    g_pRT->DrawRoundedRectangle(D2D1::RoundedRect(hdrCard, 12.0f, 12.0f), g_pBrushBorder, 1.0f);
-
-    float avatarCx = hdrCard.left + 24.0f;
-    float avatarCy = (hdrCard.top + hdrCard.bottom) * 0.5f;
-    bool isSpeaking = (!g_discord.micMuted && g_discord.micPeak > 0.04f);
-
-    // Зеленое кольцо вокруг иконки, когда мы говорим в микрофон
-    if (isSpeaking) {
-        float ringR = 14.0f + g_discord.micPeak * 4.5f;
-        g_pBrushIcon->SetColor(D2D1::ColorF(0.26f, 0.92f, 0.48f, 0.85f));
-        g_pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(avatarCx, avatarCy), ringR, ringR), g_pBrushIcon, 2.2f);
-        g_hasScrolling = true;
-    }
-
-    g_pBrushIcon->SetColor(D2D1::ColorF(0.35f, 0.40f, 0.95f, 0.9f)); // Фирменный цвет Discord Blurple
-    g_pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(avatarCx, avatarCy), 12.0f, 12.0f), g_pBrushIcon);
-    g_pRT->DrawText(L"\U0001F399", 2, g_pTextFormatTime,
-        D2D1::RectF(avatarCx - 12.0f, avatarCy - 12.0f, avatarCx + 12.0f, avatarCy + 12.0f), g_pBrushText);
-
-    std::wstring statusTitle = g_discord.isRunning ? L"Discord активен · Голосовой пульт" : L"Управление микрофоном и связью";
-    std::wstring statusSub = g_discord.micMuted
-        ? L"Микрофон выключен (Mute)"
-        : (isSpeaking ? L"Вы сейчас говорите..." : L"Микрофон включен · Ожидание голоса");
-
-    g_pRT->DrawText(statusTitle.c_str(), (UINT32)statusTitle.size(), g_pTextFormatLeftTitle,
-        D2D1::RectF(hdrCard.left + 46.0f, hdrCard.top + 4.0f, hdrCard.right - 12.0f, hdrCard.top + 24.0f), g_pBrushText);
-    g_pRT->DrawText(statusSub.c_str(), (UINT32)statusSub.size(), g_pTextFormatSmallMuted,
-        D2D1::RectF(hdrCard.left + 46.0f, hdrCard.top + 22.0f, hdrCard.right - 12.0f, hdrCard.bottom - 4.0f),
-        g_discord.micMuted ? g_pBrushAccent : (isSpeaking ? g_pBrushText : g_pBrushTextMuted));
-
-    // Три большие кнопки управления звонком: 1. Микрофон | 2. Наушники | 3. Ливнуть
-    struct BtnMeta {
-        const wchar_t* icon;
-        const wchar_t* title;
-        const wchar_t* sub;
-        bool activeRed;
-    } btns[3] = {
-        { g_discord.micMuted ? L"\U0001F507" : L"\U0001F399", g_discord.micMuted ? L"Размутиться" : L"Микрофон", L"Ctrl+Shift+M", g_discord.micMuted },
-        { g_discord.deafened ? L"\U0001F507" : L"\U0001F3A7", g_discord.deafened ? L"Вкл. звук" : L"Наушники", L"Ctrl+Shift+D", g_discord.deafened },
-        { L"\U0001F4DE", L"Ливнуть", L"Ctrl+Shift+H", true }
-    };
-
-    for (int i = 0; i < 3; ++i) {
-        D2D1_RECT_F br = GetDiscordBtnRect(i);
-        bool hot = PtInRectF(br, mp.x, mp.y);
-
-        D2D1_COLOR_F bgCol = (i == 2)
-            ? D2D1::ColorF(0.92f, 0.25f, 0.28f, hot ? 0.38f : 0.22f)
-            : (btns[i].activeRed
-                ? D2D1::ColorF(0.95f, 0.30f, 0.32f, hot ? 0.35f : 0.22f)
-                : D2D1::ColorF(1.0f, 1.0f, 1.0f, hot ? 0.14f : 0.07f));
-
-        FillRR(br, 12.0f, bgCol);
-        g_pRT->DrawRoundedRectangle(D2D1::RoundedRect(br, 12.0f, 12.0f),
-            btns[i].activeRed ? g_pBrushAccent : g_pBrushBorder, 1.0f);
-
-        g_pRT->DrawText(btns[i].icon, (UINT32)wcslen(btns[i].icon), g_pTextFormatTitle,
-            D2D1::RectF(br.left, br.top + 6.0f, br.right, br.top + 28.0f), g_pBrushText);
-        g_pRT->DrawText(btns[i].title, (UINT32)wcslen(btns[i].title), g_pTextFormatTitle,
-            D2D1::RectF(br.left, br.top + 28.0f, br.right, br.top + 48.0f), g_pBrushText);
-        g_pRT->DrawText(btns[i].sub, (UINT32)wcslen(btns[i].sub), g_pTextFormatBadge,
-            D2D1::RectF(br.left, br.top + 48.0f, br.right, br.bottom - 4.0f), g_pBrushTextMuted);
-    }
-
-    // Нижняя панель: индивидуальный ползунок громкости собеседников (Discord.exe)
-    D2D1_RECT_F volCard = D2D1::RectF(left + 14.0f, top + 172.0f, right - 14.0f, top + 224.0f);
-    g_pRT->FillRoundedRectangle(D2D1::RoundedRect(volCard, 12.0f, 12.0f), g_pBrushInputBg);
-    g_pRT->DrawRoundedRectangle(D2D1::RoundedRect(volCard, 12.0f, 12.0f), g_pBrushBorder, 1.0f);
-
-    g_pRT->DrawText(L"Звук собеседников:", 18, g_pTextFormatLeftSub,
-        D2D1::RectF(volCard.left + 12.0f, volCard.top, volCard.left + 130.0f, volCard.bottom), g_pBrushText);
-
-    D2D1_RECT_F sr = GetDiscordVolSliderRect();
-    float cy = (volCard.top + volCard.bottom) * 0.5f;
-    D2D1_RECT_F track = D2D1::RectF(sr.left, cy - 3.0f, sr.right, cy + 3.0f);
-    FillRR(track, 3.0f, D2D1::ColorF(1, 1, 1, 0.12f));
-
-    float fillX = track.left + (track.right - track.left) * std::clamp(g_discord.discordVolume, 0.0f, 1.0f);
-    if (fillX > track.left + 2.0f) {
-        FillRR(D2D1::RectF(track.left, cy - 3.0f, fillX, cy + 3.0f), 3.0f, ColorFromRef(GetActiveAccentRef()));
-    }
-    g_pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(fillX, cy), 6.5f, 6.5f), g_pBrushText);
-
-    int pct = static_cast<int>(std::round(g_discord.discordVolume * 100.0f));
-    std::wstring pctStr = std::to_wstring(pct) + L"%";
-    g_pRT->DrawText(pctStr.c_str(), (UINT32)pctStr.size(), g_pTextFormatRightSub,
-        D2D1::RectF(sr.right + 4.0f, volCard.top, volCard.right - 10.0f, volCard.bottom), g_pBrushAccent);
-}
+#include "DiscordTab.h"
 
 // ============================================================================
 // ОСТАЛЬНЫЕ ВКЛАДКИ: БУФЕР ОБМЕНА | КАЛЕНДАРЬ | ЗАМЕТКИ И TO-DO | ИГРЫ
@@ -1303,6 +859,9 @@ inline void DrawGameTab(float left, float top, float right, const POINT& mp) {
 #include "SettingsWindow.h"
 
 inline void ApplyOpenTabPolicy() {
+    if (g_state.activeTab == Tab::Discord) {
+        g_state.activeTab = Tab::Music;
+    }
     if (g_cfg.gameModeActive && g_cfg.tabEnabled[static_cast<int>(Tab::Game)]) {
         g_state.activeTab = Tab::Game;
     }
@@ -1328,6 +887,29 @@ void RenderIsland(HWND hwnd) {
     else mp = { -10000, -10000 };
     g_pRT->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
 
+    // Режим «Спрятан за экран»: тонкая полупрозрачная полоска в самом верху
+    if (g_state.isTucked && g_state.curH < 18.0f) {
+        float barW = g_state.curW;
+        float barH = std::max(4.5f, g_state.curH);
+        float bLeft = (CANVAS_W - barW) * 0.5f;
+        D2D1_RECT_F barR = D2D1::RectF(bLeft, 0.0f, bLeft + barW, barH);
+        bool hotBar = PtInRectF(D2D1::RectF(bLeft - 8.0f, 0.0f, bLeft + barW + 8.0f, 14.0f), mp.x, mp.y);
+
+        FillRR(barR, barH * 0.5f, D2D1::ColorF(0.88f, 0.90f, 0.96f, hotBar ? 0.55f : 0.24f));
+
+        g_pRT->EndDraw();
+        HDC screenDC = GetDC(nullptr);
+        POINT ptSrc = { 0, 0 };
+        SIZE winSize = { CANVAS_W, CANVAS_H };
+        BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+        RECT winRect;
+        GetWindowRect(hwnd, &winRect);
+        POINT ptWinPos = { winRect.left, winRect.top };
+        UpdateLayeredWindow(hwnd, screenDC, &ptWinPos, &winSize, g_memDC, &ptSrc, 0, &blend, ULW_ALPHA);
+        ReleaseDC(nullptr, screenDC);
+        return;
+    }
+
     const bool wantExpanded = g_state.isHovered || IsAnyTypingActive() ||
         g_state.isDraggingVolume || g_state.isDraggingTimeline || g_state.isDragOver ||
         g_phoneEvent.hasActiveEvent || g_state.isDraggingWindow ||
@@ -1341,12 +923,12 @@ void RenderIsland(HWND hwnd) {
     DrawIslandCapsule(left, top, right, bottom, g_state.curR);
 
     const bool hasMiniBadge = (GetTickCount64() < g_extras.miniBadgeUntil && !g_extras.miniBadgeText.empty());
-    // 1. Учитываем тумблер showMicMuteCompact из настроек
-    const bool showMuteDot = (g_cfg.showMicMuteCompact && g_discord.micMuted && !hasMiniBadge);
+    const bool showMuteDot = false;
 
     if (!wantExpanded && std::fabs(g_state.curH - (g_cfg.dockToTop ? 32.0f : 34.0f)) < 12.0f) {
         float compactBottom = top + (g_cfg.dockToTop ? 32.0f : 34.0f);
         float cy = (top + compactBottom) * 0.5f;
+        DrawDiscordDetachedDot(mp);
 
         float rightContentLimit = right - 10.0f;
         if (hasMiniBadge) {
@@ -1359,7 +941,6 @@ void RenderIsland(HWND hwnd) {
             rightContentLimit = right - 72.0f;
         }
         else if (showMuteDot) {
-            // Красный индикатор выключенного микрофона в свёрнутом острове
             D2D1_RECT_F muteR = D2D1::RectF(right - 26.0f, cy - 9.0f, right - 8.0f, cy + 9.0f);
             FillRR(muteR, 9.0f, D2D1::ColorF(0.95f, 0.25f, 0.28f, 0.32f));
             g_pRT->DrawText(L"\U0001F507", 2, g_pTextFormatBadge, muteR, g_pBrushText);
@@ -1401,7 +982,6 @@ void RenderIsland(HWND hwnd) {
                 DrawHighlightedLyric(SLOT_COMPACT, curLyric, g_pTextFormatLyrics, textRect);
             }
             else {
-                // Трек без слов (LRC) отображается ровно посередине
                 DrawScrollingText(SLOT_COMPACT, g_music.title, g_pTextFormatSub, textRect, g_pBrushText);
             }
         }
@@ -1466,107 +1046,123 @@ void RenderIsland(HWND hwnd) {
     else if (g_state.curH > 90.0f) {
         g_pRT->PushAxisAlignedClip(D2D1::RectF(left, top, right, bottom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-        std::vector<Tab> visTabs = GetVisibleTabs();
-        int visCount = static_cast<int>(visTabs.size());
+        if (g_state.activeTab == Tab::Discord && !g_phoneEvent.hasActiveEvent) {
+            // Режим «Только Discord»: вместо вкладок — чистая шапка и кнопка закрытия «✕»
+            D2D1_RECT_F titleR = D2D1::RectF(left + 16.0f, top + 9.0f, right - 44.0f, top + 35.0f);
+            g_pRT->DrawText(L"Discord  \u00B7  Голосовой пульт", 26, g_pTextFormatLeftTitle, titleR, g_pBrushAccent);
 
-        // 2. Плавное скольжение плашки активной вкладки
-        for (int i = 0; i < visCount; ++i) {
-            if (visTabs[i] == g_state.activeTab) {
-                D2D1_RECT_F targetR = GetTabRect(i, visCount);
-                if (!g_extras.tabAnimInit || !g_cfg.fxSmoothTabs) {
-                    g_extras.smoothTabX = targetR.left;
-                    g_extras.smoothTabW = targetR.right - targetR.left;
-                    g_extras.tabAnimInit = true;
-                }
-                else {
-                    g_extras.smoothTabX = Lerp(g_extras.smoothTabX, targetR.left, 0.32f);
-                    g_extras.smoothTabW = Lerp(g_extras.smoothTabW, targetR.right - targetR.left, 0.32f);
-                    if (std::fabs(g_extras.smoothTabX - targetR.left) > 0.5f) {
-                        g_hasScrolling = true;
-                    }
-                }
-                D2D1_RECT_F animPill = D2D1::RectF(
-                    g_extras.smoothTabX, targetR.top,
-                    g_extras.smoothTabX + g_extras.smoothTabW, targetR.bottom);
-                FillRR(animPill, 8.0f, ColorFromRef(GetActiveAccentRef(), 0.22f));
-                g_pRT->DrawRoundedRectangle(D2D1::RoundedRect(animPill, 8.0f, 8.0f), g_pBrushBorder, 1.0f);
-                break;
-            }
-        }
+            D2D1_RECT_F closeR = GetTuckBtnRect();
+            bool hotClose = PtInRectF(closeR, mp.x, mp.y);
+            if (hotClose) FillRR(closeR, 7.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+            g_pRT->DrawText(L"\u2715", 1, g_pTextFormatTitle, closeR, hotClose ? g_pBrushAccent : g_pBrushTextMuted);
 
-        for (int i = 0; i < visCount; ++i) {
-            Tab t = visTabs[i];
-            D2D1_RECT_F tabRect = GetTabRect(i, visCount);
-            bool isActive = (g_state.activeTab == t);
-
-            const wchar_t* tName = GetTabShortName(t);
-            g_pRT->DrawText(
-                tName,
-                (UINT32)wcslen(tName),
-                (visCount >= 6) ? g_pTextFormatTime : g_pTextFormatTitle,
-                tabRect,
-                isActive ? g_pBrushAccent : g_pBrushText
-            );
-
-            if (g_cfg.showTabBadges) {
-                if (t == Tab::Phone && !g_phoneList.empty()) {
-                    D2D1_RECT_F badgeRect = D2D1::RectF(tabRect.right - 15.0f, tabRect.top + 2.0f, tabRect.right - 1.0f, tabRect.top + 15.0f);
-                    FillRR(badgeRect, 6.5f, D2D1::ColorF(0.95f, 0.3f, 0.3f, 1.0f));
-                    std::wstring countStr = std::to_wstring(g_phoneList.size());
-                    g_pRT->DrawText(countStr.c_str(), (UINT32)countStr.size(), g_pTextFormatBadge, badgeRect, g_pBrushText);
-                }
-                else if (t == Tab::Discord && g_discord.micMuted) {
-                    D2D1_RECT_F dot = D2D1::RectF(tabRect.right - 8.0f, tabRect.top + 4.0f, tabRect.right - 2.0f, tabRect.top + 10.0f);
-                    FillRR(dot, 3.0f, D2D1::ColorF(0.95f, 0.30f, 0.32f, 1.0f));
-                }
-                else if (t == Tab::Game && g_cfg.gameModeActive) {
-                    D2D1_RECT_F dot = D2D1::RectF(tabRect.right - 8.0f, tabRect.top + 4.0f, tabRect.right - 2.0f, tabRect.top + 10.0f);
-                    FillRR(dot, 3.0f, D2D1::ColorF(0.30f, 0.92f, 0.52f, 1.0f));
-                }
-                else if (t == Tab::Calendar && !g_calEvents.empty()) {
-                    D2D1_RECT_F dot = D2D1::RectF(tabRect.right - 8.0f, tabRect.top + 4.0f, tabRect.right - 2.0f, tabRect.top + 10.0f);
-                    FillRR(dot, 3.0f, D2D1::ColorF(0.95f, 0.35f, 0.35f, 1.0f));
-                }
-            }
-        }
-
-        if (g_phoneEvent.hasActiveEvent) {
-            DrawPhoneBanner(mp);
+            DrawDiscordTab(left, top, right, mp);
         }
         else {
-            switch (g_state.activeTab) {
-            case Tab::Music:
-                DrawMusicTab(left, top, right, livePos, curLyric, mp);
-                break;
-            case Tab::Game:
-                DrawGameTab(left, top, right, mp);
-                break;
-            case Tab::Discord:
-                DrawDiscordTab(left, top, right, mp);
-                break;
-            case Tab::Clipboard:
-                DrawClipboardTab(left, top, right, mp);
-                break;
-            case Tab::Calendar:
-                DrawCalendarTab(left, top, right, mp);
-                break;
-            case Tab::Notes:
-                DrawNotesTab(left, top, right, mp);
-                break;
-            case Tab::Weather:
-                DrawWeatherTab(left, top, right, mp);
-                break;
-            case Tab::Shelf:
-                DrawShelfTab(left, top, right, mp);
-                break;
-            case Tab::Phone:
-                DrawPhoneTab(left, top, right, mp);
-                break;
+            std::vector<Tab> visTabs = GetVisibleTabs();
+            int visCount = static_cast<int>(visTabs.size());
+
+            for (int i = 0; i < visCount; ++i) {
+                if (visTabs[i] == g_state.activeTab) {
+                    D2D1_RECT_F targetR = GetTabRect(i, visCount);
+                    if (!g_extras.tabAnimInit || !g_cfg.fxSmoothTabs) {
+                        g_extras.smoothTabX = targetR.left;
+                        g_extras.smoothTabW = targetR.right - targetR.left;
+                        g_extras.tabAnimInit = true;
+                    }
+                    else {
+                        g_extras.smoothTabX = Lerp(g_extras.smoothTabX, targetR.left, 0.32f);
+                        g_extras.smoothTabW = Lerp(g_extras.smoothTabW, targetR.right - targetR.left, 0.32f);
+                        if (std::fabs(g_extras.smoothTabX - targetR.left) > 0.5f) {
+                            g_hasScrolling = true;
+                        }
+                    }
+                    D2D1_RECT_F animPill = D2D1::RectF(
+                        g_extras.smoothTabX, targetR.top,
+                        g_extras.smoothTabX + g_extras.smoothTabW, targetR.bottom);
+                    FillRR(animPill, 8.0f, ColorFromRef(GetActiveAccentRef(), 0.22f));
+                    g_pRT->DrawRoundedRectangle(D2D1::RoundedRect(animPill, 8.0f, 8.0f), g_pBrushBorder, 1.0f);
+                    break;
+                }
+            }
+
+            for (int i = 0; i < visCount; ++i) {
+                Tab t = visTabs[i];
+                D2D1_RECT_F tabRect = GetTabRect(i, visCount);
+                bool isActive = (g_state.activeTab == t);
+
+                const wchar_t* tName = GetTabShortName(t);
+                g_pRT->DrawText(
+                    tName,
+                    (UINT32)wcslen(tName),
+                    (visCount >= 6) ? g_pTextFormatTime : g_pTextFormatTitle,
+                    tabRect,
+                    isActive ? g_pBrushAccent : g_pBrushText
+                );
+
+                if (g_cfg.showTabBadges) {
+                    if (t == Tab::Phone && !g_phoneList.empty()) {
+                        D2D1_RECT_F badgeRect = D2D1::RectF(tabRect.right - 15.0f, tabRect.top + 2.0f, tabRect.right - 1.0f, tabRect.top + 15.0f);
+                        FillRR(badgeRect, 6.5f, D2D1::ColorF(0.95f, 0.3f, 0.3f, 1.0f));
+                        std::wstring countStr = std::to_wstring(g_phoneList.size());
+                        g_pRT->DrawText(countStr.c_str(), (UINT32)countStr.size(), g_pTextFormatBadge, badgeRect, g_pBrushText);
+                    }
+                    else if (t == Tab::Game && g_cfg.gameModeActive) {
+                        D2D1_RECT_F dot = D2D1::RectF(tabRect.right - 8.0f, tabRect.top + 4.0f, tabRect.right - 2.0f, tabRect.top + 10.0f);
+                        FillRR(dot, 3.0f, D2D1::ColorF(0.30f, 0.92f, 0.52f, 1.0f));
+                    }
+                    else if (t == Tab::Calendar && !g_calEvents.empty()) {
+                        D2D1_RECT_F dot = D2D1::RectF(tabRect.right - 8.0f, tabRect.top + 4.0f, tabRect.right - 2.0f, tabRect.top + 10.0f);
+                        FillRR(dot, 3.0f, D2D1::ColorF(0.95f, 0.35f, 0.35f, 1.0f));
+                    }
+                }
+            }
+
+            // Кнопка «⌃» — свернуть остров за верхний край экрана
+            {
+                D2D1_RECT_F tuckR = GetTuckBtnRect();
+                bool hotTuck = PtInRectF(tuckR, mp.x, mp.y);
+                if (hotTuck) FillRR(tuckR, 7.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+                g_pRT->DrawText(L"\u2303", 1, g_pTextFormatTitle, tuckR, hotTuck ? g_pBrushAccent : g_pBrushTextMuted);
+            }
+
+            if (g_phoneEvent.hasActiveEvent) {
+                DrawPhoneBanner(mp);
+            }
+            else {
+                switch (g_state.activeTab) {
+                case Tab::Music:
+                    DrawMusicTab(left, top, right, livePos, curLyric, mp);
+                    break;
+                case Tab::Game:
+                    DrawGameTab(left, top, right, mp);
+                    break;
+                case Tab::Clipboard:
+                    DrawClipboardTab(left, top, right, mp);
+                    break;
+                case Tab::Calendar:
+                    DrawCalendarTab(left, top, right, mp);
+                    break;
+                case Tab::Notes:
+                    DrawNotesTab(left, top, right, mp);
+                    break;
+                case Tab::Weather:
+                    DrawWeatherTab(left, top, right, mp);
+                    break;
+                case Tab::Shelf:
+                    DrawShelfTab(left, top, right, mp);
+                    break;
+                case Tab::Phone:
+                    DrawPhoneTab(left, top, right, mp);
+                    break;
+                default:
+                    break;
+                }
             }
         }
 
         g_pRT->PopAxisAlignedClip();
-    }
+        }
 
     DrawIslandPet(left, top, right, bottom, g_music.isPlaying);
 
@@ -1595,6 +1191,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             NotifyIslandChanged();
             if (g_hSettingsWnd) RenderSettingsWindow(g_hSettingsWnd);
         }
+        else if (wParam == HOTKEY_TUCK_ID) {
+            g_state.isTucked = !g_state.isTucked;
+            if (g_state.isTucked) {
+                g_state.isHovered = false;
+                g_state.isMusicMenuOpen = false;
+                SetWindowInputFocus(hwnd, false);
+            }
+            UpdateTargets();
+            RenderIsland(hwnd);
+        }
         return 0;
     }
     case WM_RBUTTONUP: {
@@ -1611,7 +1217,29 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
 
+        if (g_state.isTucked) {
+            g_state.isTucked = false;
+            g_state.isHovered = false;
+            UpdateTargets();
+            RenderIsland(hwnd);
+            return 0;
+        }
+
         if (g_state.curH < 80.0f) {
+            int mouseX = GET_X_LPARAM(lParam);
+            int mouseY = GET_Y_LPARAM(lParam);
+
+            if (g_discordActive.load() && g_cfg.tabEnabled[static_cast<int>(Tab::Discord)] &&
+                PtInRectF(GetDiscordDetachedDotRect(), mouseX, mouseY)) {
+                g_state.activeTab = Tab::Discord;
+                SyncDiscordAppVolume(false);
+                g_state.isHovered = true;
+                UpdateClickThroughState(hwnd);
+                UpdateTargets();
+                RenderIsland(hwnd);
+                return 0;
+            }
+
             if (!g_state.isHovered) {
                 g_state.isHovered = true;
                 ApplyOpenTabPolicy();
@@ -1625,6 +1253,48 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (g_state.curH >= 80.0f) {
             int mouseX = GET_X_LPARAM(lParam);
             int mouseY = GET_Y_LPARAM(lParam);
+
+            if (g_state.activeTab == Tab::Discord && !g_phoneEvent.hasActiveEvent) {
+                if (PtInRectF(GetTuckBtnRect(), mouseX, mouseY)) {
+                    g_state.isHovered = false;
+                    g_state.activeTab = Tab::Music;
+                    UpdateTargets();
+                    RenderIsland(hwnd);
+                    return 0;
+                }
+                if (PtInRectF(GetDiscordBtnRect(0), mouseX, mouseY)) {
+                    ToggleDiscordMic();
+                    RenderIsland(hwnd);
+                    return 0;
+                }
+                if (PtInRectF(GetDiscordBtnRect(1), mouseX, mouseY)) {
+                    ToggleDiscordDeafen();
+                    RenderIsland(hwnd);
+                    return 0;
+                }
+                if (PtInRectF(GetDiscordBtnRect(2), mouseX, mouseY)) {
+                    LeaveDiscordCall();
+                    RenderIsland(hwnd);
+                    return 0;
+                }
+                if (PtInRectF(GetDiscordVolSliderRect(), mouseX, mouseY)) {
+                    g_discord.isDraggingVol = true;
+                    SetCapture(hwnd);
+                    UpdateDiscordVolFromMouse(hwnd, mouseX);
+                    return 0;
+                }
+                return 0;
+            }
+
+            if (PtInRectF(GetTuckBtnRect(), mouseX, mouseY)) {
+                g_state.isTucked = true;
+                g_state.isHovered = false;
+                g_state.isMusicMenuOpen = false;
+                SetWindowInputFocus(hwnd, false);
+                UpdateTargets();
+                RenderIsland(hwnd);
+                return 0;
+            }
 
             std::vector<Tab> visTabs = GetVisibleTabs();
             int visCount = static_cast<int>(visTabs.size());
@@ -1669,32 +1339,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
 
             if (g_state.activeTab == Tab::Music) {
-                if (PtInRectF(GetTimelineSliderRect(), mouseX, mouseY) && g_music.durationSec > 0.1) {
-                    g_state.isDraggingTimeline = true;
-                    SetCapture(hwnd);
-                    UpdateTimelineFromMouse(hwnd, mouseX);
-                    return 0;
-                }
-                if (PtInRectF(GetPrevBtnRect(), mouseX, mouseY)) {
-                    SendMediaKey(VK_MEDIA_PREV_TRACK);
-                    return 0;
-                }
-                if (PtInRectF(GetPlayBtnRect(), mouseX, mouseY)) {
-                    SendMediaKey(VK_MEDIA_PLAY_PAUSE);
-                    g_music.positionSec = GetLivePosition();
-                    g_music.positionTick = GetTickCount64();
-                    g_music.isPlaying = !g_music.isPlaying;
-                    RenderIsland(hwnd);
-                    return 0;
-                }
-                if (PtInRectF(GetNextBtnRect(), mouseX, mouseY)) {
-                    SendMediaKey(VK_MEDIA_NEXT_TRACK);
-                    return 0;
-                }
-                if (PtInRectF(GetVolumeSliderRect(), mouseX, mouseY)) {
-                    g_state.isDraggingVolume = true;
-                    SetCapture(hwnd);
-                    UpdateVolumeFromMouse(hwnd, mouseX);
+                if (HandleMusicTabMouseDown(hwnd, mouseX, mouseY)) {
                     return 0;
                 }
             }
@@ -1959,6 +1604,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 OpenShelfItem(idx);
             }
         }
+        if (g_music.isSwipingCover) {
+            g_music.isSwipingCover = false;
+            ReleaseCapture();
+            if (g_music.swipeOffsetPx <= -24.0f) {
+                SendMediaKey(VK_MEDIA_NEXT_TRACK);
+                TriggerMiniBadge(L"\u23ED След. трек", true, 1200);
+            }
+            else if (g_music.swipeOffsetPx >= 24.0f) {
+                SendMediaKey(VK_MEDIA_PREV_TRACK);
+                TriggerMiniBadge(L"\u23EE Пред. трек", true, 1200);
+            }
+            RenderIsland(hwnd);
+            return 0;
+        }
         if (g_state.isDraggingVolume) {
             g_state.isDraggingVolume = false;
             ReleaseCapture();
@@ -1989,8 +1648,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         if (g_state.curH >= 80.0f) {
             if (g_state.activeTab == Tab::Music) {
-                float step = (delta > 0) ? 0.05f : -0.05f;
-                SetSystemVolume(GetSystemVolume() + step);
+                if (g_state.isMusicMenuOpen && g_music.menuSubTab == 1) {
+                    int maxSc = std::max(0, static_cast<int>(g_audioDevices.size()) - 3);
+                    g_music.audioDevScroll = std::clamp(g_music.audioDevScroll + (delta > 0 ? -1 : 1), 0, maxSc);
+                }
+                else {
+                    float step = (delta > 0) ? 0.05f : -0.05f;
+                    SetSystemVolume(GetSystemVolume() + step);
+                }
                 RenderIsland(hwnd);
             }
             else if (g_state.activeTab == Tab::Discord) {
@@ -2033,6 +1698,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_MOUSEMOVE: {
+        if (g_music.isSwipingCover && (wParam & MK_LBUTTON)) {
+            g_music.swipeOffsetPx = static_cast<float>(GET_X_LPARAM(lParam) - g_music.swipeStartX);
+            RenderIsland(hwnd);
+            return 0;
+        }
         if (g_discord.isDraggingVol && (wParam & MK_LBUTTON)) {
             UpdateDiscordVolFromMouse(hwnd, GET_X_LPARAM(lParam));
             return 0;
@@ -2210,6 +1880,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             g_music.artist = res->artist;
             g_music.isPlaying = res->isPlaying;
             g_music.durationSec = res->durationSec;
+            g_music.album = res->album;
+            g_music.genre = res->genre;
+            g_music.sourceApp = res->sourceApp;
             if (!g_state.isDraggingTimeline) {
                 g_music.positionSec = res->positionSec;
                 g_music.positionTick = GetTickCount64();
@@ -2319,15 +1992,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             RECT winRect;
             GetWindowRect(hwnd, &winRect);
 
-            float currentLeft = winRect.left + (CANVAS_W - g_state.curW) * 0.5f;
-            float currentRight = currentLeft + g_state.curW;
+            float checkW = g_state.isHovered ? std::max(g_state.curW, g_state.targetW) : g_state.curW;
+            float checkH = g_state.isHovered ? std::max(g_state.curH, g_state.targetH) : g_state.curH;
+
+            float currentLeft = winRect.left + (CANVAS_W - checkW) * 0.5f;
+            float currentRight = currentLeft + checkW;
             float currentTop = static_cast<float>(winRect.top + ISLAND_TOP);
-            float currentBottom = winRect.top + ISLAND_TOP + g_state.curH;
+            float currentBottom = winRect.top + ISLAND_TOP + checkH;
 
             bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
             bool blockHoverByClickThrough = (g_cfg.gameModeActive && g_cfg.gameClickThrough && !altHeld && !g_state.isHovered);
 
-            bool isInside = !blockHoverByClickThrough &&
+            bool isInside = !g_state.isTucked && !blockHoverByClickThrough &&
                 (pt.x >= currentLeft && pt.x <= currentRight &&
                     pt.y >= currentTop && pt.y <= currentBottom);
 
@@ -2395,7 +2071,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 (now - s_lastGameHudRedraw > 250);
             if (needGameTick) s_lastGameHudRedraw = now;
 
-            bool needDiscordTick = (g_state.isHovered && g_state.activeTab == Tab::Discord && g_discord.micPeak > 0.02f);
+            bool needDiscordTick = (g_state.isHovered && g_state.activeTab == Tab::Discord &&
+                (g_discord.micPeak > 0.02f || g_discord.remotePeak > 0.02f));
 
             bool wasAnimating = g_state.isAnimating;
             const bool lyricChanged =
@@ -2407,8 +2084,19 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     (g_state.curH < 80.0f && (!g_music.lyrics.empty() || g_cfg.showEqualizer)) ||
                     g_cfg.beatCirclesMode != 0);
 
+            static bool s_lastDiscordActive = false;
+            bool curDiscordActive = g_discordActive.load();
+            bool discordChanged = (curDiscordActive != s_lastDiscordActive);
+            if (discordChanged) {
+                s_lastDiscordActive = curDiscordActive;
+                if (!curDiscordActive && g_state.activeTab == Tab::Discord) {
+                    g_state.activeTab = Tab::Music;
+                    UpdateTargets();
+                }
+            }
+
             if (wasAnimating || lyricChanged || g_hasScrolling || needMusicTick || needGameTick || needDiscordTick ||
-                minuteChanged || isInside || g_phoneEvent.hasActiveEvent || g_cfg.petType != 0) {
+                minuteChanged || isInside || g_phoneEvent.hasActiveEvent || g_cfg.petType != 0 || discordChanged) {
                 RenderIsland(hwnd);
             }
         }
@@ -2416,6 +2104,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_DESTROY: {
         UnregisterHotKey(hwnd, HOTKEY_GAMEMODE_ID);
+        UnregisterHotKey(hwnd, HOTKEY_TUCK_ID);
         SaveExtraTabsData();
         g_running = false;
         PostQuitMessage(0);
@@ -2472,6 +2161,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     UpdateTargets();
 
     RegisterHotKey(hwnd, HOTKEY_GAMEMODE_ID, MOD_ALT, 'G');
+    RegisterHotKey(hwnd, HOTKEY_TUCK_ID, MOD_ALT, 'H');
 
     g_dropTarget = new ShelfDropTarget();
     RegisterDragDrop(hwnd, g_dropTarget);
@@ -2484,6 +2174,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     StartMusicWorker(hwnd);
     StartPhoneListener(hwnd);
     StartGameMetricsWorker();
+    StartDiscordWorker();
 
     MSG msg;
     while (GetMessage(&msg, nullptr, 0, 0)) {

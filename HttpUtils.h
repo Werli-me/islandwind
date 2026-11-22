@@ -47,7 +47,11 @@ inline std::string HttpGet(const wchar_t* host, const std::wstring& path) {
         t_httpError = GetLastError();
         return result;
     }
-    WinHttpSetTimeouts(hSession, 5000, 6000, 8000, 10000);
+
+    // Принудительно включаем TLS 1.2 для Windows 10 и укорачиваем таймауты
+    DWORD secureProtocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+    WinHttpSetOption(hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &secureProtocols, sizeof(secureProtocols));
+    WinHttpSetTimeouts(hSession, 2500, 2500, 3000, 3500);
 
     HINTERNET hConnect = WinHttpConnect(hSession, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
     if (!hConnect) {
