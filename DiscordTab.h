@@ -714,7 +714,7 @@ inline void DrawDiscordTab(float left, float top, float right, const POINT& mp) 
 inline D2D1_RECT_F GetDiscordDetachedDotRect() {
     float right = IslandLeft() + g_state.curW;
     float top = ISLAND_TOP;
-    float compactH = g_cfg.dockToTop ? 32.0f : 34.0f;
+    float compactH = g_cfg.compactH;
     float cy = top + compactH * 0.5f;
     float r = 12.0f; // диаметр круглой капсулы 24px
     float cx = right + 8.0f + r;
@@ -734,8 +734,10 @@ inline void DrawDiscordDetachedDot(const POINT& mp) {
 
     // Фон отдельной круглой капсулы в стиле острова
     g_pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad), g_pBrushBg);
-    g_pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad),
-        hot ? g_pBrushAccent : g_pBrushBorder, hot ? 1.3f : 1.0f);
+    if (g_cfg.showBorder || hot) {
+        g_pRT->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad),
+            hot ? g_pBrushAccent : g_pBrushBorder, hot ? 1.3f : 1.0f);
+    }
 
     bool speaking = (!g_discord.micMuted && g_discord.micPeak > 0.04f) ||
         (!g_discord.deafened && g_discord.remotePeak > 0.03f);

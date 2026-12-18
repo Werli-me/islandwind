@@ -874,6 +874,142 @@ inline void ApplyOpenTabPolicy() {
     EnsureActiveTabEnabled();
 }
 
+struct IslandTimerState {
+    bool running = false;
+    ULONGLONG endTick = 0;
+    int lastShownSec = -1;
+    int totalSec = 5 * 60;
+    int pausedRemSec = 5 * 60; // По умолчанию готово 05:00
+} g_timer;
+
+inline D2D1_RECT_F GetTimerStepBtnRect(int dir) {
+    float cx = IslandLeft() + g_state.curW * 0.5f;
+    float y = ISLAND_TOP + 50.0f;
+    if (dir < 0) return D2D1::RectF(cx - 98.0f, y, cx - 66.0f, y + 28.0f);
+    return D2D1::RectF(cx + 66.0f, y, cx + 98.0f, y + 28.0f);
+}
+
+inline D2D1_RECT_F GetTimerPresetRect(int idx) {
+    float cx = IslandLeft() + g_state.curW * 0.5f;
+    float w = 48.0f;
+    float gap = 8.0f;
+    float totalW = w * 4.0f + gap * 3.0f;
+    float x = (cx - totalW * 0.5f) + idx * (w + gap);
+    return D2D1::RectF(x, ISLAND_TOP + 100.0f, x + w, ISLAND_TOP + 124.0f);
+}
+
+inline D2D1_RECT_F GetTimerActionBtnRect(int idx) {
+    float cx = IslandLeft() + g_state.curW * 0.5f;
+    float w = 96.0f;
+    float gap = 10.0f;
+    float startX = cx - (w * 2.0f + gap) * 0.5f;
+    float x = startX + idx * (w + gap);
+    return D2D1::RectF(x, ISLAND_TOP + 132.0f, x + w, ISLAND_TOP + 156.0f);
+}
+
+inline void StartIslandTimerSeconds(int secs) {
+    if (secs <= 0) secs = 60;
+    g_timer.running = true;
+    g_timer.totalSec = secs;
+    g_timer.pausedRemSec = secs;
+    g_timer.endTick = GetTickCount64() + static_cast<ULONGLONG>(secs) * 1000ULL;
+    g_timer.lastShownSec = -1;
+}
+
+inline void AdjustIslandTimerMinutes(int deltaMins) {
+    int deltaSec = deltaMins * 60;
+    if (g_timer.running) {
+        ULONGLONG now = GetTickCount64();
+        int rem = (g_timer.endTick > now) ? static_cast<int>((g_timer.endTick - now + 999) / 1000) : 0;
+        int next = std::clamp(rem + deltaSec, 60, 180 * 60);
+        g_timer.endTick = now + static_cast<ULONGLONG>(next) * 1000ULL;
+        if (next > g_timer.totalSec) g_timer.totalSec = next;
+        g_timer.lastShownSec = -1;
+    }
+    else {
+        int next = std::clamp(g_timer.pausedRemSec + deltaSec, 60, 180 * 60);
+        g_timer.pausedRemSec = next;
+        g_timer.totalSec = next;
+    }
+}
+
+inline std::wstring FormatTimerSec(int totalSec) {
+    if (totalSec < 0) totalSec = 0;
+    int m = totalSec / 60;
+    int s = totalSec % 60;
+    wchar_t buf[16];
+    swprintf_s(buf, L"%02d:%02d", m, s);
+    return buf;
+}
+
+inline void DrawTimerPanel(float left, float top, float right, const POINT& mp) {
+    float cx = left + (right - left) * 0.5f;
+
+    int remSec = g_timer.pausedRemSec;
+    if (g_timer.running) {
+        ULONGLONG now = GetTickCount64();
+        remSec = (g_timer.endTick > now) ? static_cast<int>((g_timer.endTick - now + 999) / 1000) : 0;
+    }
+
+    // Кнопки «−» и «+» по бокам от времени
+    D2D1_RECT_F minusR = GetTimerStepBtnRect(-1);
+    D2D1_RECT_F plusR = GetTimerStepBtnRect(1);
+    bool hotMinus = PtInRectF(minusR, mp.x, mp.y);
+    bool hotPlus = PtInRectF(plusR, mp.x, mp.y);
+
+    FillRR(minusR, 14.0f, D2D1::ColorF(1, 1, 1, hotMinus ? 0.18f : 0.08f));
+    FillRR(plusR, 14.0f, D2D1::ColorF(1, 1, 1, hotPlus ? 0.18f : 0.08f));
+    g_pRT->DrawText(L"\u2212", 1, g_pTextFormatTitle, minusR, hotMinus ? g_pBrushAccent : g_pBrushText);
+    g_pRT->DrawText(L"+", 1, g_pTextFormatTitle, plusR, hotPlus ? g_pBrushAccent : g_pBrushText);
+
+    // Крупное время строго по центру
+    std::wstring bigTime = FormatTimerSec(remSec);
+    D2D1_RECT_F timeR = D2D1::RectF(cx - 62.0f, top + 44.0f, cx + 62.0f, top + 84.0f);
+    g_pRT->DrawText(bigTime.c_str(), (UINT32)bigTime.size(), g_pTextFormatHeader,
+        timeR, g_timer.running ? g_pBrushAccent : g_pBrushText);
+
+    // Полоска прогресса под временем
+    float barW = 196.0f;
+    D2D1_RECT_F barBg = D2D1::RectF(cx - barW * 0.5f, top + 88.0f, cx + barW * 0.5f, top + 92.0f);
+    FillRR(barBg, 2.0f, D2D1::ColorF(1, 1, 1, 0.10f));
+    if (g_timer.totalSec > 0 && remSec > 0) {
+        float frac = std::clamp(static_cast<float>(remSec) / static_cast<float>(g_timer.totalSec), 0.0f, 1.0f);
+        D2D1_RECT_F barFg = D2D1::RectF(barBg.left, barBg.top, barBg.left + barW * frac, barBg.bottom);
+        FillRR(barFg, 2.0f, ColorFromRef(GetActiveAccentRef(), g_timer.running ? 0.90f : 0.40f));
+    }
+
+    // Пресеты времени по центру
+    const wchar_t* labels[4] = { L"5м", L"15м", L"25м", L"45м" };
+    const int mins[4] = { 5, 15, 25, 45 };
+    for (int i = 0; i < 4; ++i) {
+        D2D1_RECT_F r = GetTimerPresetRect(i);
+        bool hot = PtInRectF(r, mp.x, mp.y);
+        bool selected = (!g_timer.running && g_timer.pausedRemSec == mins[i] * 60);
+        FillRR(r, 8.0f, selected
+            ? ColorFromRef(GetActiveAccentRef(), 0.24f)
+            : D2D1::ColorF(1, 1, 1, hot ? 0.16f : 0.07f));
+        g_pRT->DrawRoundedRectangle(D2D1::RoundedRect(r, 8.0f, 8.0f),
+            (hot || selected) ? g_pBrushAccent : g_pBrushBorder, 1.0f);
+        g_pRT->DrawText(labels[i], (UINT32)wcslen(labels[i]), g_pTextFormatTime, r,
+            (hot || selected) ? g_pBrushAccent : g_pBrushText);
+    }
+
+    // Кнопки «Старт / Пауза» и «Сброс»
+    D2D1_RECT_F actR = GetTimerActionBtnRect(0);
+    D2D1_RECT_F rstR = GetTimerActionBtnRect(1);
+    bool hotAct = PtInRectF(actR, mp.x, mp.y);
+    bool hotRst = PtInRectF(rstR, mp.x, mp.y);
+
+    FillRR(actR, 8.0f, g_timer.running
+        ? D2D1::ColorF(1.0f, 0.72f, 0.22f, hotAct ? 0.36f : 0.22f)
+        : ColorFromRef(GetActiveAccentRef(), hotAct ? 0.42f : 0.26f));
+    const wchar_t* actText = g_timer.running ? L"Пауза" : L"Старт";
+    g_pRT->DrawText(actText, (UINT32)wcslen(actText), g_pTextFormatTime, actR, g_pBrushText);
+
+    FillRR(rstR, 8.0f, D2D1::ColorF(0.95f, 0.28f, 0.30f, hotRst ? 0.38f : 0.18f));
+    g_pRT->DrawText(L"Сброс", 5, g_pTextFormatTime, rstR, g_pBrushText);
+}
+
 void RenderIsland(HWND hwnd) {
     g_pRT->BeginDraw();
     g_hasScrolling = false;
@@ -925,14 +1061,14 @@ void RenderIsland(HWND hwnd) {
     const bool hasMiniBadge = (GetTickCount64() < g_extras.miniBadgeUntil && !g_extras.miniBadgeText.empty());
     const bool showMuteDot = false;
 
-    if (!wantExpanded && std::fabs(g_state.curH - (g_cfg.dockToTop ? 32.0f : 34.0f)) < 12.0f) {
-        float compactBottom = top + (g_cfg.dockToTop ? 32.0f : 34.0f);
+    if (!wantExpanded && std::fabs(g_state.curH - g_cfg.compactH) < 14.0f) {
+        float compactBottom = top + g_cfg.compactH;
         float cy = (top + compactBottom) * 0.5f;
         DrawDiscordDetachedDot(mp);
 
         float rightContentLimit = right - 10.0f;
         if (hasMiniBadge) {
-            D2D1_RECT_F pillR = D2D1::RectF(right - 68.0f, top + 5.0f, right - 6.0f, compactBottom - 5.0f);
+            D2D1_RECT_F pillR = D2D1::RectF(right - 68.0f, cy - 11.0f, right - 6.0f, cy + 11.0f);
             FillRR(pillR, 9.0f, g_extras.miniBadgeAccent
                 ? ColorFromRef(GetActiveAccentRef(), 0.28f)
                 : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
@@ -962,9 +1098,11 @@ void RenderIsland(HWND hwnd) {
 
             float textLeft = left + 12.0f;
             if (g_pAlbumBitmap) {
-                D2D1_RECT_F miniCover = D2D1::RectF(left + 7.0f, top + 5.0f, left + 29.0f, compactBottom - 5.0f);
-                DrawRoundedBitmap(g_pAlbumBitmap, miniCover, 6.0f);
-                textLeft = left + 34.0f;
+                float coverSz = std::clamp(g_cfg.compactH - 10.0f, 18.0f, 38.0f);
+                float coverTop = cy - coverSz * 0.5f;
+                D2D1_RECT_F miniCover = D2D1::RectF(left + 7.0f, coverTop, left + 7.0f + coverSz, coverTop + coverSz);
+                DrawRoundedBitmap(g_pAlbumBitmap, miniCover, std::min(8.0f, coverSz * 0.25f));
+                textLeft = left + 12.0f + coverSz;
             }
             else {
                 D2D1_RECT_F noteRect = D2D1::RectF(left + 8.0f, top, left + 26.0f, compactBottom);
@@ -1155,6 +1293,9 @@ void RenderIsland(HWND hwnd) {
                 case Tab::Phone:
                     DrawPhoneTab(left, top, right, mp);
                     break;
+                case Tab::Timer:
+                    DrawTimerPanel(left, top, right, mp);
+                    break;
                 default:
                     break;
                 }
@@ -1162,7 +1303,7 @@ void RenderIsland(HWND hwnd) {
         }
 
         g_pRT->PopAxisAlignedClip();
-        }
+    }
 
     DrawIslandPet(left, top, right, bottom, g_music.isPlaying);
 
@@ -1494,6 +1635,56 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     }
                 }
             }
+            else if (g_state.activeTab == Tab::Timer) {
+                if (PtInRectF(GetTimerStepBtnRect(-1), mouseX, mouseY)) {
+                    AdjustIslandTimerMinutes(-1);
+                    RenderIsland(hwnd);
+                    return 0;
+                }
+                if (PtInRectF(GetTimerStepBtnRect(1), mouseX, mouseY)) {
+                    AdjustIslandTimerMinutes(1);
+                    RenderIsland(hwnd);
+                    return 0;
+                }
+
+                const int mins[4] = { 5, 15, 25, 45 };
+                for (int i = 0; i < 4; ++i) {
+                    if (PtInRectF(GetTimerPresetRect(i), mouseX, mouseY)) {
+                        StartIslandTimerSeconds(mins[i] * 60);
+                        UpdateTargets();
+                        RenderIsland(hwnd);
+                        return 0;
+                    }
+                }
+
+                // Старт / Пауза
+                if (PtInRectF(GetTimerActionBtnRect(0), mouseX, mouseY)) {
+                    if (g_timer.running) {
+                        ULONGLONG now = GetTickCount64();
+                        g_timer.pausedRemSec = (g_timer.endTick > now)
+                            ? static_cast<int>((g_timer.endTick - now + 999) / 1000) : 0;
+                        g_timer.running = false;
+                        g_extras.miniBadgeUntil = 0;
+                    }
+                    else {
+                        StartIslandTimerSeconds(g_timer.pausedRemSec > 0 ? g_timer.pausedRemSec : 5 * 60);
+                    }
+                    UpdateTargets();
+                    RenderIsland(hwnd);
+                    return 0;
+                }
+
+                // Сброс
+                if (PtInRectF(GetTimerActionBtnRect(1), mouseX, mouseY)) {
+                    g_timer.running = false;
+                    g_timer.pausedRemSec = 5 * 60;
+                    g_timer.totalSec = 5 * 60;
+                    g_extras.miniBadgeUntil = 0;
+                    UpdateTargets();
+                    RenderIsland(hwnd);
+                    return 0;
+                }
+                }
 
             if (IsAnyTypingActive()) {
                 SetWindowInputFocus(hwnd, false);
@@ -1963,6 +2154,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             UpdateClickThroughState(hwnd);
 
             const ULONGLONG now = GetTickCount64();
+            static ULONGLONG s_lastZCheck = 0;
+            if (now - s_lastZCheck > 80) {
+                s_lastZCheck = now;
+                EnsureAboveTaskbar(hwnd);
+            }
             PollClipboardChanges(hwnd);
             PollDiscordMicLevel();
             UpdateBeatPhysics(GetAudioPeakLevel(), g_music.isPlaying);
@@ -1980,7 +2176,50 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
             }
 
+            {
+                static LANGID s_lastLang = 0;
+                HWND fg = GetForegroundWindow();
+                DWORD tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+                HKL hkl = GetKeyboardLayout(tid);
+                LANGID curLang = LOWORD(reinterpret_cast<uintptr_t>(hkl));
+
+                if (curLang != 0 && curLang != s_lastLang) {
+                    bool wasInit = (s_lastLang != 0);
+                    s_lastLang = curLang;
+                    if (wasInit) {
+                        wchar_t langBuf[16] = {};
+                        if (GetLocaleInfoW(MAKELCID(curLang, SORT_DEFAULT), LOCALE_SISO639LANGNAME, langBuf, 16) > 0) {
+                            std::wstring code(langBuf);
+                            for (auto& c : code) c = towupper(c);
+                            TriggerMiniBadge(L"\u2328 " + code, true, 1200);
+                            UpdateTargets();
+                        }
+                    }
+                }
+            }
+
             static bool s_hadMiniBadge = false;
+            bool timerTicked = false;
+            if (g_timer.running) {
+                if (now >= g_timer.endTick) {
+                    g_timer.running = false;
+                    g_timer.lastShownSec = -1;
+                    MessageBeep(MB_ICONASTERISK);
+                    TriggerMiniBadge(L"\u23F1 ГОТОВО!", true, 5000);
+                    UpdateTargets();
+                    timerTicked = true;
+                }
+                else {
+                    int remSec = static_cast<int>((g_timer.endTick - now + 999) / 1000);
+                    if (remSec != g_timer.lastShownSec) {
+                        g_timer.lastShownSec = remSec;
+                        if (now >= g_extras.miniBadgeUntil || g_extras.miniBadgeText.rfind(L"\u23F1", 0) == 0) {
+                            TriggerMiniBadge(L"\u23F1 " + FormatTimerSec(remSec), false, 1500);
+                        }
+                        timerTicked = true;
+                    }
+                }
+            }
             bool hasMiniNow = (now < g_extras.miniBadgeUntil);
             if (s_hadMiniBadge && !hasMiniNow) {
                 UpdateTargets();
@@ -2076,7 +2315,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
             bool wasAnimating = g_state.isAnimating;
             const bool lyricChanged =
-                (GetLyricIndex(GetLivePosition() + LYRIC_LOOKAHEAD_SEC) != g_lastLyricIdx);
+                (GetLyricIndex(GetLivePosition() + LYRIC_LOOKAHEAD_SEC + (g_cfg.lyricOffsetMs / 1000.0)) != g_lastLyricIdx);
             StepAnimation();
 
             bool needMusicTick = g_music.isPlaying &&
@@ -2096,7 +2335,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
 
             if (wasAnimating || lyricChanged || g_hasScrolling || needMusicTick || needGameTick || needDiscordTick ||
-                minuteChanged || isInside || g_phoneEvent.hasActiveEvent || g_cfg.petType != 0 || discordChanged) {
+                minuteChanged || isInside || g_phoneEvent.hasActiveEvent || g_cfg.petType != 0 || discordChanged || timerTicked) {
                 RenderIsland(hwnd);
             }
         }

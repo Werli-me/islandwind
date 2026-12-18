@@ -8,13 +8,14 @@
 void SaveExtraTabsData();
 
 constexpr int CFG_W = 860;
-constexpr int CFG_H = 650;
+constexpr int CFG_H = 740;
 constexpr float SIDEBAR_W = 216.0f;
 
 inline ID2D1HwndRenderTarget* g_pCfgRT = nullptr;
 inline int g_cfgPage = 0;
 inline int g_cfgDragSlider = -1;
 inline int g_cfgDragTabRow = -1;
+inline int g_eyedropperMode = 0;
 
 struct CfgHitZone {
     int id = 0;
@@ -30,6 +31,15 @@ constexpr COLORREF kAccentPresets[7] = {
     RGB(255, 105, 155),
     RGB(255, 175, 65),
     RGB(240, 244, 250)
+};
+
+constexpr COLORREF kBgPresets[6] = {
+    RGB(10, 10, 12),   // OLED Чёрный
+    RGB(22, 22, 24),   // Тёмный матовый
+    RGB(28, 28, 30),   // Графит (под панель задач Win11)
+    RGB(24, 25, 29),   // Стандартный Island
+    RGB(18, 22, 32),   // Тёмно-синий
+    RGB(32, 24, 36)    // Тёмно-фиолетовый
 };
 
 inline void EnsureActiveTabEnabled() {
@@ -58,8 +68,8 @@ inline D2D1_RECT_F SidebarItemRect(int i) {
 inline D2D1_RECT_F TabOrderRowRect(int rowIdx) {
     float CL = SIDEBAR_W + 34.0f;
     float CR = CFG_W - 34.0f;
-    float y = 66.0f + rowIdx * 34.0f;
-    return D2D1::RectF(CL + 12.0f, y, CR - 12.0f, y + 31.0f);
+    float y = 66.0f + rowIdx * 30.0f;
+    return D2D1::RectF(CL + 12.0f, y, CR - 12.0f, y + 28.0f);
 }
 
 inline void AddHit(int id, const D2D1_RECT_F& r) {
@@ -287,35 +297,51 @@ inline void RenderSettingsWindow(HWND hwnd) {
 
     // ---------------- СТРАНИЦА 1: ВНЕШНИЙ ВИД ----------------
     else if (g_cfgPage == 1) {
-        drawText(L"Внешний вид", g_pTextFormatHeader, D2D1::RectF(CL, 20, CR, 52), cText);
-        drawText(L"Дизайн и цвета", g_pTextFormatSmallMuted, D2D1::RectF(CL + 2, 62, CR, 80), cMuted);
+        drawText(L"Внешний вид", g_pTextFormatHeader, D2D1::RectF(CL, 16, CR, 46), cText);
+        drawText(L"Дизайн, фон и цвета", g_pTextFormatSmallMuted, D2D1::RectF(CL + 2, 52, CR, 68), cMuted);
 
-        D2D1_RECT_F card1 = D2D1::RectF(CL, 86, CR, 266);
+        D2D1_RECT_F card1 = D2D1::RectF(CL, 72, CR, 282);
         fillRR(card1, 14.0f, cCard);
         drawRR(card1, 14.0f, cBorder);
 
-        drawIconBadge(CL + 18, 106, L"\u25B2");
-        drawText(L"Форма капсулы", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 96, CR - 20, 118), cText);
-        drawText(L"В режиме прилипания круги битов идут из верхнего центра, в парящем — из центра", g_pTextFormatSmallMuted, D2D1::RectF(CL + 64, 116, CR - 20, 134), cMuted);
-        drawPillChoice(201, CL + 64, 138, 165, L"Прилипающий к верху", g_cfg.dockToTop);
-        drawPillChoice(202, CL + 237, 138, 130, L"Парящий остров", !g_cfg.dockToTop);
+        drawIconBadge(CL + 18, 86, L"\u25B2");
+        drawText(L"Форма капсулы", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 78, CR - 20, 98), cText);
+        drawPillChoice(201, CL + 64, 102, 165, L"Прилипающий к верху", g_cfg.dockToTop);
+        drawPillChoice(202, CL + 237, 102, 130, L"Парящий остров", !g_cfg.dockToTop);
 
-        drawLine(CL + 18, 178, CR - 18, 178, cBorder);
+        drawLine(CL + 18, 140, CR - 18, 140, cBorder);
 
-        drawIconBadge(CL + 18, 198, L"\U0001F3A8");
-        drawText(L"Акцентный цвет и палитра", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 186, CR - 20, 208), cText);
+        drawIconBadge(CL + 18, 158, L"\U0001F3A8");
+        drawText(L"Акцентный цвет", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 146, CR - 20, 166), cText);
         for (int i = 0; i < 7; ++i) {
-            D2D1_RECT_F cr = D2D1::RectF(CL + 64.0f + i * 36.0f, 214.0f, CL + 90.0f + i * 36.0f, 240.0f);
+            D2D1_RECT_F cr = D2D1::RectF(CL + 64.0f + i * 36.0f, 172.0f, CL + 90.0f + i * 36.0f, 198.0f);
             fillRR(cr, 13.0f, ColorFromRef(kAccentPresets[i]));
             if (g_cfg.accentColor == kAccentPresets[i]) {
                 drawRR(D2D1::RectF(cr.left - 2, cr.top - 2, cr.right + 2, cr.bottom + 2), 15.0f, cText, 2.0f);
             }
             AddHit(210 + i, cr);
         }
-        drawPillChoice(220, CL + 324, 212, 118, L"Свой RGB...", false);
+        drawPillChoice(220, CL + 324, 170, 118, L"Свой RGB...", false);
+        drawPillChoice(221, CL + 450, 170, 96, L"\u25CE Пипетка", g_eyedropperMode == 1);
 
-        drawText(L"Размеры, позиция и визуальные эффекты", g_pTextFormatSmallMuted, D2D1::RectF(CL + 2, 276, CR, 294), cMuted);
-        D2D1_RECT_F card2 = D2D1::RectF(CL, 298, CR, 638);
+        drawLine(CL + 18, 208, CR - 18, 208, cBorder);
+
+        drawIconBadge(CL + 18, 226, L"\u25A3");
+        drawText(L"Цвет фона острова", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 214, CR - 20, 234), cText);
+        for (int i = 0; i < 6; ++i) {
+            D2D1_RECT_F cr = D2D1::RectF(CL + 64.0f + i * 36.0f, 240.0f, CL + 90.0f + i * 36.0f, 266.0f);
+            fillRR(cr, 13.0f, ColorFromRef(kBgPresets[i]));
+            drawRR(cr, 13.0f, D2D1::ColorF(1, 1, 1, 0.22f), 1.0f);
+            if (g_cfg.bgColor == kBgPresets[i]) {
+                drawRR(D2D1::RectF(cr.left - 2, cr.top - 2, cr.right + 2, cr.bottom + 2), 15.0f, cAccent, 2.0f);
+            }
+            AddHit(230 + i, cr);
+        }
+        drawPillChoice(240, CL + 288, 238, 126, L"Свой фон...", false);
+        drawPillChoice(241, CL + 422, 238, 96, L"\u25CE Пипетка", g_eyedropperMode == 2);
+
+        drawText(L"Позиция, размеры и сглаживание", g_pTextFormatSmallMuted, D2D1::RectF(CL + 2, 288, CR, 304), cMuted);
+        D2D1_RECT_F card2 = D2D1::RectF(CL, 308, CR, 718);
         fillRR(card2, 14.0f, cCard);
         drawRR(card2, 14.0f, cBorder);
 
@@ -327,36 +353,40 @@ inline void RenderSettingsWindow(HWND hwnd) {
             const wchar_t* title;
             float norm;
             std::wstring val;
-        } rows[5] = {
-            { 501, L"Позиция по горизонтали (или Alt + ЛКМ)", (g_cfg.offsetX + halfRange) / (2.0f * halfRange), std::to_wstring(g_cfg.offsetX) + L" px" },
+        } rows[9] = {
+            { 501, L"Позиция по X (горизонталь)", (g_cfg.offsetX + halfRange) / (2.0f * halfRange), std::to_wstring(g_cfg.offsetX) + L" px" },
+            { 510, L"Позиция по Y (отступ сверху)", g_cfg.posY / 200.0f, std::to_wstring(g_cfg.posY) + L" px" },
             { 502, L"Ширина раскрытого острова", (g_cfg.expandedW - 360.0f) / 160.0f, std::to_wstring((int)g_cfg.expandedW) + L" px" },
             { 503, L"Ширина свёрнутого острова", (g_cfg.compactW - 114.0f) / 126.0f, std::to_wstring((int)g_cfg.compactW) + L" px" },
-            { 504, L"Непрозрачность фона", (g_cfg.bgOpacity - 0.40f) / 0.60f, std::to_wstring((int)std::round(g_cfg.bgOpacity * 100)) + L"%" },
-            { 505, L"Скорость анимации", (g_cfg.animSpeed - 0.08f) / 0.32f, std::to_wstring((int)std::round(g_cfg.animSpeed * 100)) + L"%" }
+            { 511, L"Высота свёрнутого острова", (g_cfg.compactH - 26.0f) / 30.0f, std::to_wstring((int)g_cfg.compactH) + L" px" },
+            { 504, L"Непрозрачность фона", g_cfg.bgOpacity, std::to_wstring((int)std::round(g_cfg.bgOpacity * 100)) + L"%" },
+            { 505, L"Скорость анимации", (g_cfg.animSpeed - 0.08f) / 0.32f, std::to_wstring((int)std::round(g_cfg.animSpeed * 100)) + L"%" },
+            { 507, L"Скругление углов капсулы", (g_cfg.expandedR - 6.0f) / 32.0f, std::to_wstring((int)std::round(g_cfg.expandedR)) + L" px" },
+            { 508, L"Сглаживание анимации", g_cfg.animSmooth, std::to_wstring((int)std::round(g_cfg.animSmooth * 100)) + L"%" }
         };
 
-        for (int i = 0; i < 5; ++i) {
-            float ry = 322.0f + i * 44.0f;
-            drawText(rows[i].title, g_pTextFormatLeftSub, D2D1::RectF(CL + 22, ry - 12, CL + 280, ry + 12), cText);
+        for (int i = 0; i < 9; ++i) {
+            float ry = 328.0f + i * 33.0f;
+            drawText(rows[i].title, g_pTextFormatLeftSub, D2D1::RectF(CL + 22, ry - 11, CL + 280, ry + 11), cText);
             drawSliderControl(rows[i].id, CL + 290, CR - 18, ry, rows[i].norm, rows[i].val);
-            drawLine(CL + 18, ry + 22, CR - 18, ry + 22, cBorder);
+            drawLine(CL + 18, ry + 16, CR - 18, ry + 16, cBorder);
         }
 
-        // Тумблеры визуальных эффектов Pro
-        drawText(L"Визуальные эффекты Pro:", g_pTextFormatLeftSub, D2D1::RectF(CL + 22, 526, CR - 20, 546), cMuted);
-        drawPillChoice(910, CL + 22, 552, 118, L"Пружина UI", g_cfg.fxSpringPhysics);
-        drawPillChoice(911, CL + 148, 552, 128, L"Неон-свечение", g_cfg.fxAmbientGlow);
-        drawPillChoice(912, CL + 284, 552, 124, L"3D-блик стекла", g_cfg.fxGlassRim);
-        drawPillChoice(913, CL + 22, 590, 134, L"Плавные вкладки", g_cfg.fxSmoothTabs);
-        drawPillChoice(914, CL + 164, 590, 148, L"Фон-обложка плеера", g_cfg.fxVinylBackdrop);
+        drawText(L"Визуальные эффекты Pro:", g_pTextFormatLeftSub, D2D1::RectF(CL + 22, 616, CR - 20, 634), cMuted);
+        drawPillChoice(910, CL + 22, 638, 118, L"Пружина UI", g_cfg.fxSpringPhysics);
+        drawPillChoice(911, CL + 148, 638, 128, L"Неон-свечение", g_cfg.fxAmbientGlow);
+        drawPillChoice(912, CL + 284, 638, 124, L"3D-блик стекла", g_cfg.fxGlassRim);
+        drawPillChoice(915, CL + 416, 638, 134, L"Обводка капсулы", g_cfg.showBorder);
+        drawPillChoice(913, CL + 22, 674, 134, L"Плавные вкладки", g_cfg.fxSmoothTabs);
+        drawPillChoice(914, CL + 164, 674, 148, L"Фон-обложка плеера", g_cfg.fxVinylBackdrop);
+        drawPillChoice(916, CL + 320, 674, 174, L"Поверх панели задач", g_cfg.alwaysAboveTaskbar);
     }
-
     // ---------------- СТРАНИЦА 2: МУЗЫКА ----------------
     else if (g_cfgPage == 2) {
         drawText(L"Музыка", g_pTextFormatHeader, D2D1::RectF(CL, 20, CR, 52), cText);
         drawText(L"Круги под биты и визуализация", g_pTextFormatSmallMuted, D2D1::RectF(CL + 2, 62, CR, 80), cMuted);
 
-        D2D1_RECT_F card = D2D1::RectF(CL, 86, CR, 396);
+        D2D1_RECT_F card = D2D1::RectF(CL, 86, CR, 466);
         fillRR(card, 14.0f, cCard);
         drawRR(card, 14.0f, cBorder);
 
@@ -389,6 +419,12 @@ inline void RenderSettingsWindow(HWND hwnd) {
         drawText(L"Отображать музыку в свёрнутом острове", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 338, CR - 80, 360), cText);
         drawText(L"Показывать мини-обложку и синхронизированный текст песни (LRC)", g_pTextFormatSmallMuted, D2D1::RectF(CL + 64, 358, CR - 80, 378), cMuted);
         drawSwitch(108, CR - 20, 358, g_cfg.showMusicCompact);
+        drawLine(CL + 18, 394, CR - 18, 394, cBorder);
+
+        drawIconBadge(CL + 18, 414, L"\u00B1");
+        drawText(L"Сдвиг строк текста (LRC)", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 404, CL + 305, 426), cText);
+        drawText(L"«\u2212» задержать строки, «+» ускорить", g_pTextFormatSmallMuted, D2D1::RectF(CL + 64, 426, CL + 305, 446), cMuted);
+        drawSliderControl(509, CL + 310, CR - 18, 426, (g_cfg.lyricOffsetMs + 3000.0f) / 6000.0f, FormatLyricOffset(g_cfg.lyricOffsetMs));
     }
 
     // ---------------- СТРАНИЦА 3: ИГРОВОЙ РЕЖИМ ----------------
@@ -610,6 +646,144 @@ inline void RenderSettingsWindow(HWND hwnd) {
     br->Release();
 }
 
+inline COLORREF g_eyedropperOrigColor = 0;
+inline HWND g_hPickWnd = nullptr;
+inline HDC g_pickDC = nullptr;
+inline HBITMAP g_pickBmp = nullptr;
+inline HBITMAP g_pickOldBmp = nullptr;
+inline int g_pickX = 0, g_pickY = 0, g_pickW = 0, g_pickH = 0;
+
+inline COLORREF SampleEyedropperPixel() {
+    if (!g_pickDC) return CLR_INVALID;
+    POINT pt;
+    if (!GetCursorPos(&pt)) return CLR_INVALID;
+    int sx = std::clamp(static_cast<int>(pt.x) - g_pickX, 0, std::max(0, g_pickW - 1));
+    int sy = std::clamp(static_cast<int>(pt.y) - g_pickY, 0, std::max(0, g_pickH - 1));
+    return GetPixel(g_pickDC, sx, sy);
+}
+
+inline void FinishEyedropper(bool apply) {
+    if (g_eyedropperMode == 0) return;
+    int mode = g_eyedropperMode;
+    g_eyedropperMode = 0;
+
+    if (!apply) {
+        if (mode == 1) g_cfg.accentColor = g_eyedropperOrigColor;
+        else if (mode == 2) g_cfg.bgColor = g_eyedropperOrigColor;
+    }
+
+    if (g_hPickWnd && IsWindow(g_hPickWnd)) {
+        DestroyWindow(g_hPickWnd);
+        g_hPickWnd = nullptr;
+    }
+    if (g_pickDC) {
+        SelectObject(g_pickDC, g_pickOldBmp);
+        DeleteObject(g_pickBmp);
+        DeleteDC(g_pickDC);
+        g_pickDC = nullptr;
+        g_pickBmp = nullptr;
+        g_pickOldBmp = nullptr;
+    }
+
+    NotifyIslandChanged();
+    if (apply) {
+        COLORREF c = (mode == 1) ? g_cfg.accentColor : g_cfg.bgColor;
+        wchar_t hex[16];
+        swprintf_s(hex, L"#%02X%02X%02X", GetRValue(c), GetGValue(c), GetBValue(c));
+        TriggerMiniBadge(hex, true, 1800);
+        if (g_hwnd) RenderIsland(g_hwnd);
+    }
+    if (g_hSettingsWnd && IsWindow(g_hSettingsWnd)) {
+        RenderSettingsWindow(g_hSettingsWnd);
+        SetForegroundWindow(g_hSettingsWnd);
+    }
+}
+
+inline LRESULT CALLBACK EyedropperWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_SETCURSOR:
+        SetCursor(LoadCursor(nullptr, IDC_CROSS));
+        return TRUE;
+    case WM_MOUSEMOVE: {
+        COLORREF c = SampleEyedropperPixel();
+        if (c != CLR_INVALID) {
+            if (g_eyedropperMode == 1) g_cfg.accentColor = c;
+            else if (g_eyedropperMode == 2) g_cfg.bgColor = c;
+            ApplyConfigBrushes();
+            if (g_hwnd) RenderIsland(g_hwnd);
+            if (g_hSettingsWnd && IsWindow(g_hSettingsWnd)) RenderSettingsWindow(g_hSettingsWnd);
+        }
+        return 0;
+    }
+    case WM_LBUTTONDOWN: {
+        COLORREF c = SampleEyedropperPixel();
+        if (c != CLR_INVALID) {
+            if (g_eyedropperMode == 1) g_cfg.accentColor = c;
+            else if (g_eyedropperMode == 2) g_cfg.bgColor = c;
+        }
+        FinishEyedropper(true);
+        return 0;
+    }
+    case WM_RBUTTONDOWN:
+        FinishEyedropper(false);
+        return 0;
+    case WM_KEYDOWN:
+        if (wParam == VK_ESCAPE) FinishEyedropper(false);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+inline void StartColorEyedropper(int mode) {
+    if (g_eyedropperMode != 0) FinishEyedropper(false);
+
+    g_pickX = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    g_pickY = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    g_pickW = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    g_pickH = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (g_pickW <= 0 || g_pickH <= 0) return;
+
+    HDC scrDC = GetDC(nullptr);
+    g_pickDC = CreateCompatibleDC(scrDC);
+    g_pickBmp = CreateCompatibleBitmap(scrDC, g_pickW, g_pickH);
+    g_pickOldBmp = static_cast<HBITMAP>(SelectObject(g_pickDC, g_pickBmp));
+    BitBlt(g_pickDC, 0, 0, g_pickW, g_pickH, scrDC, g_pickX, g_pickY, SRCCOPY | CAPTUREBLT);
+    ReleaseDC(nullptr, scrDC);
+
+    static bool s_pickReg = false;
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    if (!s_pickReg) {
+        WNDCLASSEXW wc = { sizeof(wc) };
+        wc.lpfnWndProc = EyedropperWndProc;
+        wc.hInstance = hInst;
+        wc.hCursor = LoadCursor(nullptr, IDC_CROSS);
+        wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+        wc.lpszClassName = L"IslandEyedropperWndClass";
+        RegisterClassExW(&wc);
+        s_pickReg = true;
+    }
+
+    g_eyedropperMode = mode;
+    g_eyedropperOrigColor = (mode == 1) ? g_cfg.accentColor : g_cfg.bgColor;
+    if (g_hSettingsWnd && IsWindow(g_hSettingsWnd)) RenderSettingsWindow(g_hSettingsWnd);
+
+    g_hPickWnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+        L"IslandEyedropperWndClass", L"",
+        WS_POPUP | WS_VISIBLE,
+        g_pickX, g_pickY, g_pickW, g_pickH,
+        nullptr, nullptr, hInst, nullptr
+    );
+    if (g_hPickWnd) {
+        SetLayeredWindowAttributes(g_hPickWnd, 0, 1, LWA_ALPHA);
+        SetForegroundWindow(g_hPickWnd);
+        SetFocus(g_hPickWnd);
+    }
+    else {
+        FinishEyedropper(false);
+    }
+}
+
 inline void HandleCfgSliderDrag(int sliderId, int mx) {
     for (const auto& h : g_cfgHits) {
         if (h.id == sliderId) {
@@ -622,9 +796,19 @@ inline void HandleCfgSliderDrag(int sliderId, int mx) {
             case 501: g_cfg.offsetX = static_cast<int>(std::round(-halfRange + t * (2.0f * halfRange))); break;
             case 502: g_cfg.expandedW = std::round(360.0f + t * 160.0f); break;
             case 503: g_cfg.compactW = std::round(114.0f + t * 126.0f); break;
-            case 504: g_cfg.bgOpacity = 0.40f + t * 0.60f; break;
+            case 504: g_cfg.bgOpacity = t; break;
             case 505: g_cfg.animSpeed = 0.08f + t * 0.32f; break;
             case 506: g_cfg.popupDurationSec = static_cast<int>(std::round(2.0f + t * 6.0f)); break;
+            case 507: g_cfg.expandedR = std::round(6.0f + t * 32.0f); break;
+            case 508: g_cfg.animSmooth = t; break;
+            case 509: g_cfg.lyricOffsetMs = static_cast<int>(std::round((-3000.0f + t * 6000.0f) / 50.0f)) * 50; break;
+            case 510:
+                g_cfg.posY = static_cast<int>(std::round(t * 200.0f));
+                if (g_cfg.posY > 0) g_cfg.dockToTop = false;
+                break;
+            case 511:
+                g_cfg.compactH = std::round(26.0f + t * 30.0f);
+                break;
             }
             NotifyIslandChanged();
             break;
@@ -649,7 +833,7 @@ inline LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             HandleCfgSliderDrag(g_cfgDragSlider, mx);
         }
         else if (g_cfgDragTabRow >= 0 && (wParam & MK_LBUTTON)) {
-            int targetRow = std::clamp(static_cast<int>((my - 66.0f) / 34.0f), 0, kCustomTabCount - 1);
+            int targetRow = std::clamp(static_cast<int>((my - 66.0f) / 30.0f), 0, kCustomTabCount - 1);
             if (targetRow != g_cfgDragTabRow) {
                 std::swap(g_cfg.tabOrder[g_cfgDragTabRow], g_cfg.tabOrder[targetRow]);
                 g_cfgDragTabRow = targetRow;
@@ -673,7 +857,7 @@ inline LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
         for (const auto& h : g_cfgHits) {
             if (PtInRectF(h.rect, mx, my)) {
-                if (h.id >= 500 && h.id <= 510) {
+                if (h.id >= 500 && h.id <= 515) {
                     g_cfgDragSlider = h.id;
                     SetCapture(hwnd);
                     HandleCfgSliderDrag(h.id, mx);
@@ -716,6 +900,22 @@ inline LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                     if (ChooseColorW(&cc)) g_cfg.accentColor = cc.rgbResult;
                     break;
                 }
+                case 221:
+                    StartColorEyedropper(1);
+                    return 0;
+                case 240: {
+                    static COLORREF acrBgCustClr[16] = {};
+                    CHOOSECOLORW cc = { sizeof(cc) };
+                    cc.hwndOwner = hwnd;
+                    cc.lpCustColors = acrBgCustClr;
+                    cc.rgbResult = g_cfg.bgColor;
+                    cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+                    if (ChooseColorW(&cc)) g_cfg.bgColor = cc.rgbResult;
+                    break;
+                }
+                case 241:
+                    StartColorEyedropper(2);
+                    return 0;
 
                 case 301: g_cfg.showEqualizer = !g_cfg.showEqualizer; break;
                 case 302: g_cfg.dynamicAlbumAccent = !g_cfg.dynamicAlbumAccent; break;
@@ -766,12 +966,18 @@ inline LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 case 912: g_cfg.fxGlassRim = !g_cfg.fxGlassRim;      break;
                 case 913: g_cfg.fxSmoothTabs = !g_cfg.fxSmoothTabs;    break;
                 case 914: g_cfg.fxVinylBackdrop = !g_cfg.fxVinylBackdrop; break;
+                case 915: g_cfg.showBorder = !g_cfg.showBorder; break;
+                case 916: g_cfg.alwaysAboveTaskbar = !g_cfg.alwaysAboveTaskbar; break;
 
                 case 999: g_cfg = IslandConfig{}; break;
                 }
 
                 if (h.id >= 210 && h.id < 217) {
                     g_cfg.accentColor = kAccentPresets[h.id - 210];
+                }
+
+                if (h.id >= 230 && h.id < 236) {
+                    g_cfg.bgColor = kBgPresets[h.id - 230];
                 }
 
                 NotifyIslandChanged();
@@ -791,6 +997,7 @@ inline LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         return 0;
     }
     case WM_CLOSE: {
+        if (g_eyedropperMode != 0) FinishEyedropper(false);
         if (g_pCfgRT) {
             g_pCfgRT->Release();
             g_pCfgRT = nullptr;

@@ -49,6 +49,7 @@ struct MusicData {
     std::wstring sourceApp = L"Система";
 
     bool isPlaying = false;
+    bool isSyncOpen = false;
     float volume = 0.5f;
     double positionSec = 0.0;
     ULONGLONG positionTick = 0;
@@ -106,6 +107,23 @@ inline D2D1_RECT_F GetMusicMoreBtnRect() {
     float right = IslandLeft() + g_state.curW;
     float top = ISLAND_TOP;
     return D2D1::RectF(right - 44.0f, top + 40.0f, right - 14.0f, top + 64.0f);
+}
+
+inline D2D1_RECT_F GetMusicSyncBtnRect() {
+    float left = IslandLeft();
+    float top = ISLAND_TOP;
+    return D2D1::RectF(left + 14.0f, top + 40.0f, left + 46.0f, top + 64.0f);
+}
+
+inline D2D1_RECT_F GetLyricSyncStepRect(int idx) {
+    float cx = IslandLeft() + g_state.curW * 0.5f;
+    float top = ISLAND_TOP + 40.0f;
+    const float widths[5] = { 42.0f, 42.0f, 56.0f, 42.0f, 42.0f };
+    const float gap = 4.0f;
+    float totalW = 42.0f * 4.0f + 56.0f + gap * 4.0f;
+    float x = cx - totalW * 0.5f;
+    for (int i = 0; i < idx; ++i) x += widths[i] + gap;
+    return D2D1::RectF(x, top, x + widths[idx], top + 24.0f);
 }
 
 inline D2D1_RECT_F GetTimelineSliderRect() {
@@ -1261,7 +1279,7 @@ struct LyricView {
 
 inline LyricView GetCurrentLyric(double livePos) {
     LyricView v;
-    const double lyricPos = livePos + LYRIC_LOOKAHEAD_SEC;
+    const double lyricPos = livePos + LYRIC_LOOKAHEAD_SEC + (g_cfg.lyricOffsetMs / 1000.0);
     v.index = GetLyricIndex(lyricPos);
     if (v.index < 0) return v;
 
@@ -1686,31 +1704,65 @@ inline void DrawMusicTab(float left, float top, float right, double livePos, con
 
     // ==================== ГЛАВНЫЙ ЭКРАН ПЛЕЕРА ====================
     // 1. Верхняя мелкая строка по центру + мини-эквалайзер рядом
-    std::wstring topSmallText = curLyric.valid
-        ? (g_music.title + L"  \u00B7  " + g_music.artist)
-        : g_music.artist;
+    // Кнопка «±» слева — быстрая подстройка задержки строк
+    {
+        D2D1_RECT_F syncBtn = GetMusicSyncBtnRect();
+        bool hotSync = PtInRectF(syncBtn, mp.x, mp.y);
+        bool hasOffset = (g_cfg.lyricOffsetMs != 0);
+        if (hotSync || g_music.isSyncOpen || hasOffset) {
+            FillRR(syncBtn, 8.0f, g_music.isSyncOpen
+                ? ColorFromRef(GetActiveAccentRef(), 0.26f)
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, hotSync ? 0.14f : 0.06f));
+        }
+        g_pRT->DrawText(L"\u00B1", 1, g_pTextFormatTitle, syncBtn,
+            (g_music.isSyncOpen || hasOffset || hotSync) ? g_pBrushAccent : g_pBrushTextMuted);
+}
 
-    float headerLeft = left + 44.0f;
-    float headerRight = right - 48.0f;
-    float headerMaxW = std::max(40.0f, headerRight - headerLeft - 24.0f);
-    float measuredHeaderW = 0.0f;
-
-    IDWriteTextLayout* pHdrLayout = nullptr;
-    if (SUCCEEDED(g_pDWriteFactory->CreateTextLayout(
-        topSmallText.c_str(), (UINT32)topSmallText.size(), g_pTextFormatSub, 1000.0f, 20.0f, &pHdrLayout))) {
-        DWRITE_TEXT_METRICS m = {};
-        pHdrLayout->GetMetrics(&m);
-        measuredHeaderW = std::min(m.width, headerMaxW);
-        pHdrLayout->Release();
+    // 1. Либо панель подстройки задержки строк, либо название/исполнитель + эквалайзер
+    if (g_music.isSyncOpen) {
+        std::wstring curOffStr = FormatLyricOffset(g_cfg.lyricOffsetMs);
+        const wchar_t* stepLbls[5] = { L"\u22120.5", L"\u22120.1", curOffStr.c_str(), L"+0.1", L"+0.5" };
+        for (int i = 0; i < 5; ++i) {
+            D2D1_RECT_F sr = GetLyricSyncStepRect(i);
+            bool hot = PtInRectF(sr, mp.x, mp.y);
+            bool isCenter = (i == 2);
+            FillRR(sr, 7.0f, isCenter
+                ? ColorFromRef(GetActiveAccentRef(), hot ? 0.34f : 0.20f)
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, hot ? 0.18f : 0.08f));
+            if (isCenter || hot) {
+                g_pRT->DrawRoundedRectangle(D2D1::RoundedRect(sr, 7.0f, 7.0f), g_pBrushAccent, 1.0f);
+            }
+            g_pRT->DrawText(stepLbls[i], (UINT32)wcslen(stepLbls[i]), g_pTextFormatTime, sr,
+                (isCenter || hot) ? g_pBrushAccent : g_pBrushText);
+        }
     }
+    else {
+        std::wstring topSmallText = curLyric.valid
+            ? (g_music.title + L"  \u00B7  " + g_music.artist)
+            : g_music.artist;
 
-    float eqW = (g_cfg.showEqualizer && g_music.isPlaying) ? 20.0f : 0.0f;
-    float groupLeft = (headerLeft + headerRight - (measuredHeaderW + eqW)) * 0.5f;
-    D2D1_RECT_F topSubRect = D2D1::RectF(groupLeft, top + 43.0f, groupLeft + measuredHeaderW + 4.0f, top + 62.0f);
-    DrawClippedText(topSmallText, g_pTextFormatLeftSub, topSubRect, g_pBrushTextMuted);
+        float headerLeft = left + 48.0f;
+        float headerRight = right - 48.0f;
+        float headerMaxW = std::max(40.0f, headerRight - headerLeft - 24.0f);
+        float measuredHeaderW = 0.0f;
 
-    if (eqW > 0.0f) {
-        DrawMiniEqualizer(groupLeft + measuredHeaderW + 24.0f, top + 52.5f, true);
+        IDWriteTextLayout* pHdrLayout = nullptr;
+        if (SUCCEEDED(g_pDWriteFactory->CreateTextLayout(
+            topSmallText.c_str(), (UINT32)topSmallText.size(), g_pTextFormatSub, 1000.0f, 20.0f, &pHdrLayout))) {
+            DWRITE_TEXT_METRICS m = {};
+            pHdrLayout->GetMetrics(&m);
+            measuredHeaderW = std::min(m.width, headerMaxW);
+            pHdrLayout->Release();
+        }
+
+        float eqW = (g_cfg.showEqualizer && g_music.isPlaying) ? 20.0f : 0.0f;
+        float groupLeft = (headerLeft + headerRight - (measuredHeaderW + eqW)) * 0.5f;
+        D2D1_RECT_F topSubRect = D2D1::RectF(groupLeft, top + 43.0f, groupLeft + measuredHeaderW + 4.0f, top + 62.0f);
+        DrawClippedText(topSmallText, g_pTextFormatLeftSub, topSubRect, g_pBrushTextMuted);
+
+        if (eqW > 0.0f) {
+            DrawMiniEqualizer(groupLeft + measuredHeaderW + 24.0f, top + 52.5f, true);
+        }
     }
 
     // 2. Главная крупная строка по центру на всю ширину
@@ -1789,6 +1841,7 @@ inline bool HandleMusicTabMouseDown(HWND hwnd, int mouseX, int mouseY) {
     if (PtInRectF(GetMusicMoreBtnRect(), mouseX, mouseY)) {
         g_state.isMusicMenuOpen = !g_state.isMusicMenuOpen;
         if (g_state.isMusicMenuOpen) {
+            g_music.isSyncOpen = false;
             RefreshAudioOutputDevices();
         }
         UpdateTargets();
@@ -1861,6 +1914,26 @@ inline bool HandleMusicTabMouseDown(HWND hwnd, int mouseX, int mouseY) {
             return true;
         }
         return false;
+    }
+
+    // 3.5. Кнопка «±» и панель задержки строк (клик по центру = сброс в 0)
+    if (PtInRectF(GetMusicSyncBtnRect(), mouseX, mouseY)) {
+        g_music.isSyncOpen = !g_music.isSyncOpen;
+        RenderIsland(hwnd);
+        return true;
+    }
+    if (g_music.isSyncOpen) {
+        const int deltas[5] = { -500, -100, 0, 100, 500 };
+        for (int i = 0; i < 5; ++i) {
+            if (PtInRectF(GetLyricSyncStepRect(i), mouseX, mouseY)) {
+                if (i == 2) g_cfg.lyricOffsetMs = 0;
+                else g_cfg.lyricOffsetMs = std::clamp(g_cfg.lyricOffsetMs + deltas[i], -3000, 3000);
+                SaveConfig();
+                if (g_hSettingsWnd) InvalidateRect(g_hSettingsWnd, nullptr, FALSE);
+                RenderIsland(hwnd);
+                return true;
+            }
+        }
     }
 
     // 4. Главный экран: перемотка по таймлайну

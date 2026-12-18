@@ -80,7 +80,7 @@ constexpr int CANVAS_W = 560;
 constexpr int CANVAS_H = 310;
 constexpr float ISLAND_H_SHORT = 155.0f;
 constexpr float ISLAND_H_TALL = 236.0f;
-constexpr int kCustomTabCount = 8;
+constexpr int kCustomTabCount = 9;
 
 constexpr double LYRIC_LOOKAHEAD_SEC = 0.035;
 constexpr double LYRIC_MAX_SCROLL_WINDOW = 8.0;
@@ -111,7 +111,8 @@ enum class Tab {
     Notes = 5,
     Weather = 6,
     Shelf = 7,
-    Phone = 8
+    Phone = 8,
+    Timer = 9
 };
 
 inline const wchar_t* GetTabShortName(Tab t) {
@@ -125,6 +126,7 @@ inline const wchar_t* GetTabShortName(Tab t) {
     case Tab::Weather:   return L"Погода";
     case Tab::Shelf:     return L"Полка";
     case Tab::Phone:     return L"Связь";
+    case Tab::Timer:     return L"Таймер";
     default:             return L"Вкладка";
     }
 }
@@ -139,6 +141,7 @@ inline const wchar_t* GetTabFullName(Tab t) {
     case Tab::Weather:   return L"Погода";
     case Tab::Shelf:     return L"Полка файлов";
     case Tab::Phone:     return L"Телефон";
+    case Tab::Timer:     return L"Таймер";
     default:             return L"Плеер";
     }
 }
@@ -160,13 +163,17 @@ struct IslandConfig {
 
     // Раздел «Внешний вид»
     bool dockToTop = true;
+    bool showBorder = true;
+    bool alwaysAboveTaskbar = true;
     int offsetX = 0;
     int posY = 0;
     float compactW = 128.0f;
+    float compactH = 34.0f;
     float expandedW = 468.0f;
     float expandedR = 20.0f;
     float bgOpacity = 0.96f;
     float animSpeed = 0.22f;
+    float animSmooth = 0.50f;
     COLORREF accentColor = RGB(114, 137, 250);
     COLORREF bgColor = RGB(24, 25, 29);
 
@@ -174,14 +181,15 @@ struct IslandConfig {
     bool showEqualizer = true;
     bool dynamicAlbumAccent = true;
     int beatCirclesMode = 1;
+    int lyricOffsetMs = 0;
 
     // Раздел «Уведомления»
     int popupDurationSec = 4;
     bool soundOnNotify = false;
 
     // Раздел «Вкладки»
-    int tabOrder[kCustomTabCount] = { 1, 2, 3, 4, 5, 6, 7, 8 };
-    bool tabEnabled[9] = { true, true, true, true, true, true, true, true, true };
+    int tabOrder[10] = { 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    bool tabEnabled[10] = { true, true, true, true, true, true, true, true, true, true };
     bool showTabBadges = true;
     bool persistClipboard = true;
 
@@ -636,10 +644,13 @@ inline void SaveConfig() {
     writeInt(L"OffsetX", g_cfg.offsetX);
     writeInt(L"PosY", g_cfg.posY);
     writeInt(L"CompactW", static_cast<int>(g_cfg.compactW));
+    writeInt(L"CompactH", static_cast<int>(g_cfg.compactH));
     writeInt(L"ExpandedW", static_cast<int>(g_cfg.expandedW));
     writeInt(L"ExpandedR", static_cast<int>(g_cfg.expandedR));
     writeInt(L"BgOpacityPct", static_cast<int>(std::round(g_cfg.bgOpacity * 100.0f)));
     writeInt(L"AnimSpeedPct", static_cast<int>(std::round(g_cfg.animSpeed * 100.0f)));
+    writeInt(L"AnimSmoothPct", static_cast<int>(std::round(g_cfg.animSmooth * 100.0f)));
+    writeInt(L"LyricOffsetMs", g_cfg.lyricOffsetMs);
     writeInt(L"AccentColor", static_cast<int>(g_cfg.accentColor));
     writeInt(L"BgColor", static_cast<int>(g_cfg.bgColor));
     writeInt(L"ShowEqualizer", g_cfg.showEqualizer ? 1 : 0);
@@ -649,6 +660,8 @@ inline void SaveConfig() {
     writeInt(L"SoundOnNotify", g_cfg.soundOnNotify ? 1 : 0);
     writeInt(L"ShowTabBadges", g_cfg.showTabBadges ? 1 : 0);
     writeInt(L"PersistClipboard", g_cfg.persistClipboard ? 1 : 0);
+    writeInt(L"ShowBorder", g_cfg.showBorder ? 1 : 0);
+    writeInt(L"AlwaysAboveTaskbar", g_cfg.alwaysAboveTaskbar ? 1 : 0);
     for (int i = 0; i < kCustomTabCount; ++i) {
         std::wstring kOrd = L"TabOrder" + std::to_wstring(i);
         WritePrivateProfileStringW(L"Island", kOrd.c_str(), std::to_wstring(g_cfg.tabOrder[i]).c_str(), ini.c_str());
@@ -692,8 +705,11 @@ inline void LoadConfig() {
     g_cfg.offsetX = static_cast<int>(GetPrivateProfileIntW(L"Island", L"OffsetX", 0, ini.c_str()));
     g_cfg.posY = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Island", L"PosY", 0, ini.c_str())), 0, 200);
     g_cfg.compactW = std::clamp(static_cast<float>(GetPrivateProfileIntW(L"Island", L"CompactW", 128, ini.c_str())), 114.0f, 240.0f);
+    g_cfg.compactH = std::clamp(static_cast<float>(GetPrivateProfileIntW(L"Island", L"CompactH", 34, ini.c_str())), 26.0f, 56.0f);
     g_cfg.expandedW = std::clamp(static_cast<float>(GetPrivateProfileIntW(L"Island", L"ExpandedW", 468, ini.c_str())), 360.0f, 520.0f);
-    g_cfg.expandedR = std::clamp(static_cast<float>(GetPrivateProfileIntW(L"Island", L"ExpandedR", 20, ini.c_str())), 10.0f, 38.0f);
+    g_cfg.expandedR = std::clamp(static_cast<float>(GetPrivateProfileIntW(L"Island", L"ExpandedR", 20, ini.c_str())), 6.0f, 38.0f);
+    g_cfg.animSmooth = std::clamp(GetPrivateProfileIntW(L"Island", L"AnimSmoothPct", 50, ini.c_str()) / 100.0f, 0.0f, 1.0f);
+    g_cfg.lyricOffsetMs = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Island", L"LyricOffsetMs", 0, ini.c_str())), -3000, 3000);
     g_cfg.bgOpacity = std::clamp(GetPrivateProfileIntW(L"Island", L"BgOpacityPct", 96, ini.c_str()) / 100.0f, 0.40f, 1.0f);
     g_cfg.animSpeed = std::clamp(GetPrivateProfileIntW(L"Island", L"AnimSpeedPct", 22, ini.c_str()) / 100.0f, 0.08f, 0.45f);
     g_cfg.accentColor = static_cast<COLORREF>(GetPrivateProfileIntW(L"Island", L"AccentColor", static_cast<INT>(RGB(114, 137, 250)), ini.c_str()));
@@ -705,8 +721,11 @@ inline void LoadConfig() {
     g_cfg.soundOnNotify = GetPrivateProfileIntW(L"Island", L"SoundOnNotify", 0, ini.c_str()) != 0;
     g_cfg.showTabBadges = GetPrivateProfileIntW(L"Island", L"ShowTabBadges", 1, ini.c_str()) != 0;
     g_cfg.persistClipboard = GetPrivateProfileIntW(L"Island", L"PersistClipboard", 1, ini.c_str()) != 0;
+    g_cfg.bgOpacity = std::clamp(GetPrivateProfileIntW(L"Island", L"BgOpacityPct", 96, ini.c_str()) / 100.0f, 0.0f, 1.0f);
+    g_cfg.showBorder = GetPrivateProfileIntW(L"Island", L"ShowBorder", 1, ini.c_str()) != 0;
+    g_cfg.alwaysAboveTaskbar = GetPrivateProfileIntW(L"Island", L"AlwaysAboveTaskbar", 1, ini.c_str()) != 0;
 
-    bool seen[9] = {};
+    bool seen[kCustomTabCount + 1] = {};
     bool validOrder = true;
     for (int i = 0; i < kCustomTabCount; ++i) {
         std::wstring kOrd = L"TabOrder" + std::to_wstring(i);
@@ -785,8 +804,26 @@ inline void ApplyWindowPosition(HWND hwnd) {
     g_cfg.posY = std::clamp(g_cfg.posY, 0, std::max(0, screenH - 120));
 
     int winX = (screenW - CANVAS_W) / 2 + g_cfg.offsetX;
-    int winY = g_cfg.dockToTop ? 0 : g_cfg.posY;
+    int winY = g_cfg.dockToTop ? 0 : (g_cfg.posY - 8);
     SetWindowPos(hwnd, HWND_TOPMOST, winX, winY, CANVAS_W, CANVAS_H, SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+inline void EnsureAboveTaskbar(HWND hwnd) {
+    if (!hwnd || !g_cfg.alwaysAboveTaskbar || !IsWindowVisible(hwnd)) return;
+    HWND hTaskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (!hTaskbar) return;
+
+    bool taskbarIsAbove = false;
+    for (HWND w = GetWindow(hwnd, GW_HWNDPREV); w != nullptr; w = GetWindow(w, GW_HWNDPREV)) {
+        if (w == hTaskbar) {
+            taskbarIsAbove = true;
+            break;
+        }
+    }
+    if (taskbarIsAbove) {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
 }
 
 inline bool IsFullscreenWindowFocused(HWND islandHwnd) {
@@ -836,6 +873,14 @@ inline std::wstring FormatTime(double seconds) {
     return buf;
 }
 
+inline std::wstring FormatLyricOffset(int offsetMs) {
+    if (offsetMs == 0) return L"0.0с";
+    wchar_t buf[24];
+    if (offsetMs % 100 == 0) swprintf_s(buf, L"%+.1fс", offsetMs / 1000.0);
+    else swprintf_s(buf, L"%+.2fс", offsetMs / 1000.0);
+    return buf;
+}
+
 inline std::wstring GetClockString() {
     SYSTEMTIME st;
     GetLocalTime(&st);
@@ -857,6 +902,7 @@ inline std::wstring GetSessionDurationString() {
 
 inline float TargetHeightForTab(Tab t) {
     if (t == Tab::Music) return g_state.isMusicMenuOpen ? 224.0f : ISLAND_H_SHORT;
+    if (t == Tab::Timer) return 174.0f;
     return ISLAND_H_TALL;
 }
 
@@ -897,19 +943,21 @@ inline void UpdateTargets() {
     else {
         float baseW = g_cfg.gameModeActive ? CalcGameHudCompactWidth() : g_cfg.compactW;
         float extraW = (GetTickCount64() < g_extras.miniBadgeUntil) ? 58.0f : 0.0f;
+        float compactMaxR = g_cfg.compactH * 0.5f;
         g_state.targetW = std::min(535.0f, baseW + extraW);
-        g_state.targetH = g_cfg.dockToTop ? 32.0f : 34.0f;
-        g_state.targetR = g_cfg.dockToTop ? 12.0f : 17.0f;
+        g_state.targetH = g_cfg.compactH;
+        g_state.targetR = std::clamp(g_cfg.expandedR * 0.65f, 4.0f, compactMaxR);
     }
     g_state.isAnimating = true;
 }
 
 inline void StepAnimation() {
     float speed = std::clamp(g_cfg.animSpeed, 0.08f, 0.65f);
+    float smooth = std::clamp(g_cfg.animSmooth, 0.0f, 1.0f);
 
     if (g_cfg.fxSpringPhysics) {
-        float stiffness = speed * 0.95f;
-        float damping = 0.72f;
+        float stiffness = speed * Lerp(1.05f, 0.68f, smooth);
+        float damping = Lerp(0.82f, 0.48f, smooth);
 
         g_extras.velW = (g_extras.velW + (g_state.targetW - g_state.curW) * stiffness) * damping;
         g_extras.velH = (g_extras.velH + (g_state.targetH - g_state.curH) * stiffness) * damping;
@@ -932,9 +980,10 @@ inline void StepAnimation() {
         }
     }
     else {
-        g_state.curW = Lerp(g_state.curW, g_state.targetW, speed);
-        g_state.curH = Lerp(g_state.curH, g_state.targetH, speed);
-        g_state.curR = Lerp(g_state.curR, g_state.targetR, speed);
+        float effSpeed = speed * Lerp(1.25f, 0.55f, smooth);
+        g_state.curW = Lerp(g_state.curW, g_state.targetW, effSpeed);
+        g_state.curH = Lerp(g_state.curH, g_state.targetH, effSpeed);
+        g_state.curR = Lerp(g_state.curR, g_state.targetR, effSpeed);
         g_extras.velW = g_extras.velH = g_extras.velR = 0.0f;
 
         if (std::fabs(g_state.curW - g_state.targetW) < 0.4f &&

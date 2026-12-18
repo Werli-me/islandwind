@@ -67,7 +67,8 @@ inline void IconColor(float r, float g, float b, float a = 1.0f) {
 }
 
 inline void ApplyConfigBrushes() {
-    if (g_pBrushBg) g_pBrushBg->SetColor(ColorFromRef(g_cfg.bgColor, g_cfg.bgOpacity));
+    float alpha = (g_cfg.bgOpacity <= 0.01f) ? 0.005f : g_cfg.bgOpacity;
+    if (g_pBrushBg) g_pBrushBg->SetColor(ColorFromRef(g_cfg.bgColor, alpha));
     if (g_pBrushAccent) g_pBrushAccent->SetColor(ColorFromRef(GetActiveAccentRef(), 1.0f));
 }
 
@@ -373,12 +374,14 @@ inline void DrawIslandCapsule(float left, float top, float right, float bottom, 
             if (pRoundGeo) pRoundGeo->Release();
         }
 
-        if (ID2D1LinearGradientBrush* pRim = createGlassRimBrush()) {
-            g_pRT->DrawRoundedRectangle(capsule, pRim, 1.3f);
-            pRim->Release();
-        }
-        else {
-            g_pRT->DrawRoundedRectangle(capsule, g_pBrushBorder, 1.0f);
+        if (g_cfg.showBorder) {
+            if (ID2D1LinearGradientBrush* pRim = createGlassRimBrush()) {
+                g_pRT->DrawRoundedRectangle(capsule, pRim, 1.3f);
+                pRim->Release();
+            }
+            else {
+                g_pRT->DrawRoundedRectangle(capsule, g_pBrushBorder, 1.0f);
+            }
         }
         return;
     }
@@ -393,6 +396,7 @@ inline void DrawIslandCapsule(float left, float top, float right, float bottom, 
             ID2D1Layer* pLayer = nullptr;
             if (SUCCEEDED(g_pRT->CreateLayer(&pLayer))) {
                 g_pRT->PushLayer(D2D1::LayerParameters(D2D1::RectF(left, top, right, bottom), pFillGeo), pLayer);
+                g_pRT->PushLayer(D2D1::LayerParameters(D2D1::RectF(left, top, right, bottom), pFillGeo), pLayer);
                 DrawBeatCircles(left, top, right, bottom);
                 g_pRT->PopLayer();
                 pLayer->Release();
@@ -402,12 +406,14 @@ inline void DrawIslandCapsule(float left, float top, float right, float bottom, 
     }
 
     if (pBorderGeo) {
-        if (ID2D1LinearGradientBrush* pRim = createGlassRimBrush()) {
-            g_pRT->DrawGeometry(pBorderGeo, pRim, 1.3f);
-            pRim->Release();
-        }
-        else {
-            g_pRT->DrawGeometry(pBorderGeo, g_pBrushBorder, 1.0f);
+        if (g_cfg.showBorder) {
+            if (ID2D1LinearGradientBrush* pRim = createGlassRimBrush()) {
+                g_pRT->DrawGeometry(pBorderGeo, pRim, 1.3f);
+                pRim->Release();
+            }
+            else {
+                g_pRT->DrawGeometry(pBorderGeo, g_pBrushBorder, 1.0f);
+            }
         }
         pBorderGeo->Release();
     }
