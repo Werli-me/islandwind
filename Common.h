@@ -97,6 +97,7 @@ constexpr UINT ID_TRAY_EXIT = 2001;
 constexpr UINT ID_TRAY_TOGGLE = 2002;
 constexpr UINT ID_TRAY_SETTINGS = 2003;
 constexpr UINT ID_TRAY_GAMEMODE = 2004;
+constexpr UINT ID_TRAY_DND = 2005;
 constexpr int HOTKEY_GAMEMODE_ID = 9001;
 constexpr int HOTKEY_TUCK_ID = 9002;
 
@@ -186,6 +187,10 @@ struct IslandConfig {
     // Раздел «Уведомления»
     int popupDurationSec = 4;
     bool soundOnNotify = false;
+    bool showNotifyPopups = true;
+    bool dndMode = false;
+    bool notifyFilterEnabled = false;
+    std::wstring notifyAllowedApps = L"Telegram, exteraGram";
 
     // Раздел «Вкладки»
     int tabOrder[10] = { 1, 2, 3, 4, 5, 6, 7, 8, 9};
@@ -216,6 +221,7 @@ struct IslandConfig {
     bool wheelVolumeCompact = true;
     bool showCpuCompact = false;
     bool hideInFullscreen = false;
+    bool showVolumeOsd = true;
 } g_cfg;
 
 struct GameMetrics {
@@ -284,6 +290,10 @@ struct RuntimeExtras {
     std::wstring miniBadgeText = L"";
     ULONGLONG miniBadgeUntil = 0;
     bool miniBadgeAccent = false;
+    float lastSysVol = -1.0f;
+    bool lastSysMute = false;
+    float smoothVolOsd = 0.5f;
+    ULONGLONG volumeOsdUntil = 0;
 
     bool lastCapsState = false;
     bool capsInitialized = false;
@@ -314,6 +324,100 @@ struct RuntimeExtras {
     float smoothTabW = 0.0f;
     bool tabAnimInit = false;
 } g_extras;
+
+inline std::mutex g_notifyFilterMutex;
+inline std::vector<std::wstring> g_seenNotifyApps;
+
+inline std::wstring TrimLowerW(const std::wstring& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && iswspace(s[a])) ++a;
+    while (b > a && iswspace(s[b - 1])) --b;
+    std::wstring res = s.substr(a, b - a);
+    if (!res.empty()) CharLowerBuffW(res.data(), static_cast<DWORD>(res.size()));
+    return res;
+}
+
+inline std::vector<std::wstring> ParseFilterAppsList(const std::wstring& raw) {
+    std::vector<std::wstring> out;
+    size_t start = 0;
+    while (start <= raw.size()) {
+        size_t sep = raw.find_first_of(L",;", start);
+        std::wstring part = (sep == std::wstring::npos) ? raw.substr(start) : raw.substr(start, sep - start);
+        size_t a = 0, b = part.size();
+        while (a < b && iswspace(part[a])) ++a;
+        while (b > a && iswspace(part[b - 1])) --b;
+        if (b > a) out.push_back(part.substr(a, b - a));
+        if (sep == std::wstring::npos) break;
+        start = sep + 1;
+    }
+    return out;
+}
+
+inline void RegisterSeenNotifyApp(const std::wstring& appName) {
+    std::wstring low = TrimLowerW(appName);
+    if (low.empty()) return;
+    std::lock_guard<std::mutex> lock(g_notifyFilterMutex);
+    for (const auto& s : g_seenNotifyApps) {
+        if (TrimLowerW(s) == low) return;
+    }
+    g_seenNotifyApps.push_back(appName);
+    if (g_seenNotifyApps.size() > 16) g_seenNotifyApps.erase(g_seenNotifyApps.begin());
+}
+
+inline bool IsAppSelectedInFilter(const std::wstring& appName) {
+    std::wstring lowApp = TrimLowerW(appName);
+    if (lowApp.empty()) return false;
+    std::lock_guard<std::mutex> lock(g_notifyFilterMutex);
+    for (const auto& tok : ParseFilterAppsList(g_cfg.notifyAllowedApps)) {
+        std::wstring lowTok = TrimLowerW(tok);
+        if (!lowTok.empty() && (lowApp == lowTok || lowApp.find(lowTok) != std::wstring::npos)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline void ToggleAppInFilter(const std::wstring& appName) {
+    std::wstring lowTarget = TrimLowerW(appName);
+    if (lowTarget.empty()) return;
+    std::lock_guard<std::mutex> lock(g_notifyFilterMutex);
+    auto list = ParseFilterAppsList(g_cfg.notifyAllowedApps);
+    bool removed = false;
+    for (auto it = list.begin(); it != list.end(); ) {
+        if (TrimLowerW(*it) == lowTarget) {
+            it = list.erase(it);
+            removed = true;
+        }
+        else {
+            ++it;
+        }
+    }
+    if (!removed) list.push_back(appName);
+
+    std::wstring joined;
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (i > 0) joined += L", ";
+        joined += list[i];
+    }
+    g_cfg.notifyAllowedApps = joined;
+}
+
+inline bool ShouldAllowNotification(const std::wstring& appName, const std::wstring& title = L"") {
+    std::lock_guard<std::mutex> lock(g_notifyFilterMutex);
+    if (!g_cfg.notifyFilterEnabled) return true;
+    auto tokens = ParseFilterAppsList(g_cfg.notifyAllowedApps);
+    if (tokens.empty()) return false;
+
+    std::wstring hay = TrimLowerW(appName);
+    if (hay.empty()) hay = TrimLowerW(title);
+    if (hay.empty()) return false;
+
+    for (const auto& tok : tokens) {
+        std::wstring lowTok = TrimLowerW(tok);
+        if (!lowTok.empty() && hay.find(lowTok) != std::wstring::npos) return true;
+    }
+    return false;
+}
 
 struct IslandState {
     bool isTucked = false;
@@ -657,6 +761,7 @@ inline void SaveConfig() {
     writeInt(L"DynamicAlbumAccent", g_cfg.dynamicAlbumAccent ? 1 : 0);
     writeInt(L"BeatCirclesMode", g_cfg.beatCirclesMode);
     writeInt(L"PopupDurationSec", g_cfg.popupDurationSec);
+    writeInt(L"ShowNotifyPopups", g_cfg.showNotifyPopups ? 1 : 0);
     writeInt(L"SoundOnNotify", g_cfg.soundOnNotify ? 1 : 0);
     writeInt(L"ShowTabBadges", g_cfg.showTabBadges ? 1 : 0);
     writeInt(L"PersistClipboard", g_cfg.persistClipboard ? 1 : 0);
@@ -692,6 +797,13 @@ inline void SaveConfig() {
     writeInt(L"FxGlassRim", g_cfg.fxGlassRim ? 1 : 0);
     writeInt(L"FxSmoothTabs", g_cfg.fxSmoothTabs ? 1 : 0);
     writeInt(L"FxVinylBackdrop", g_cfg.fxVinylBackdrop ? 1 : 0);
+    writeInt(L"DndMode", g_cfg.dndMode ? 1 : 0);
+    writeInt(L"NotifyFilterEnabled", g_cfg.notifyFilterEnabled ? 1 : 0);
+    writeInt(L"ShowVolumeOsd", g_cfg.showVolumeOsd ? 1 : 0);
+    {
+        std::lock_guard<std::mutex> lock(g_notifyFilterMutex);
+        WritePrivateProfileStringW(L"Island", L"NotifyAllowedApps", g_cfg.notifyAllowedApps.c_str(), ini.c_str());
+    }
 }
 
 inline void LoadConfig() {
@@ -718,6 +830,7 @@ inline void LoadConfig() {
     g_cfg.dynamicAlbumAccent = GetPrivateProfileIntW(L"Island", L"DynamicAlbumAccent", 1, ini.c_str()) != 0;
     g_cfg.beatCirclesMode = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Island", L"BeatCirclesMode", 1, ini.c_str())), 0, 3);
     g_cfg.popupDurationSec = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Island", L"PopupDurationSec", 4, ini.c_str())), 2, 8);
+    g_cfg.showNotifyPopups = GetPrivateProfileIntW(L"Island", L"ShowNotifyPopups", 1, ini.c_str()) != 0;
     g_cfg.soundOnNotify = GetPrivateProfileIntW(L"Island", L"SoundOnNotify", 0, ini.c_str()) != 0;
     g_cfg.showTabBadges = GetPrivateProfileIntW(L"Island", L"ShowTabBadges", 1, ini.c_str()) != 0;
     g_cfg.persistClipboard = GetPrivateProfileIntW(L"Island", L"PersistClipboard", 1, ini.c_str()) != 0;
@@ -765,6 +878,15 @@ inline void LoadConfig() {
     g_cfg.fxGlassRim = GetPrivateProfileIntW(L"Island", L"FxGlassRim", 1, ini.c_str()) != 0;
     g_cfg.fxSmoothTabs = GetPrivateProfileIntW(L"Island", L"FxSmoothTabs", 1, ini.c_str()) != 0;
     g_cfg.fxVinylBackdrop = GetPrivateProfileIntW(L"Island", L"FxVinylBackdrop", 1, ini.c_str()) != 0;
+    g_cfg.dndMode = GetPrivateProfileIntW(L"Island", L"DndMode", 0, ini.c_str()) != 0;
+    g_cfg.notifyFilterEnabled = GetPrivateProfileIntW(L"Island", L"NotifyFilterEnabled", 0, ini.c_str()) != 0;
+    g_cfg.showVolumeOsd = GetPrivateProfileIntW(L"Island", L"ShowVolumeOsd", 1, ini.c_str()) != 0;
+    {
+        wchar_t appsBuf[512] = {};
+        GetPrivateProfileStringW(L"Island", L"NotifyAllowedApps", L"Telegram, exteraGram", appsBuf, 512, ini.c_str());
+        std::lock_guard<std::mutex> lock(g_notifyFilterMutex);
+        g_cfg.notifyAllowedApps = appsBuf;
+    }
 }
 
 inline bool IsAutoStartEnabled() {
@@ -942,7 +1064,11 @@ inline void UpdateTargets() {
     }
     else {
         float baseW = g_cfg.gameModeActive ? CalcGameHudCompactWidth() : g_cfg.compactW;
-        float extraW = (GetTickCount64() < g_extras.miniBadgeUntil) ? 58.0f : 0.0f;
+        if (GetTickCount64() < g_extras.volumeOsdUntil) {
+            baseW = std::max(baseW, 210.0f);
+        }
+        float extraW = (GetTickCount64() < g_extras.miniBadgeUntil && GetTickCount64() >= g_extras.volumeOsdUntil) ? 58.0f : 0.0f;
+        g_state.targetW = std::min(535.0f, baseW + extraW);
         float compactMaxR = g_cfg.compactH * 0.5f;
         g_state.targetW = std::min(535.0f, baseW + extraW);
         g_state.targetH = g_cfg.compactH;
@@ -1030,24 +1156,34 @@ inline D2D1_RECT_F GetTuckBtnRect() {
     return D2D1::RectF(right - 34.0f, top + 9.0f, right - 12.0f, top + 35.0f);
 }
 
+inline D2D1_RECT_F GetDndBtnRect() {
+    float right = IslandLeft() + g_state.curW;
+    float top = ISLAND_TOP;
+    return D2D1::RectF(right - 60.0f, top + 9.0f, right - 38.0f, top + 35.0f);
+}
+
 inline D2D1_RECT_F GetTabRect(int index, int count = 0) {
     if (count <= 0) count = static_cast<int>(GetVisibleTabs().size());
     count = std::max(1, count);
     float left = IslandLeft();
     float top = ISLAND_TOP;
-    float innerWidth = g_state.curW - 48.0f; // 12 слева + 36 справа под кнопку «⌃»
+    float innerWidth = g_state.curW - 74.0f; // 12 слева + 62 справа под кнопки «☾» и «⌃»
     float tabW = innerWidth / static_cast<float>(count);
     float tabLeft = left + 12.0f + index * tabW;
     return D2D1::RectF(tabLeft + 1.0f, top + 9.0f, tabLeft + tabW - 1.0f, top + 35.0f);
 }
 
+inline HICON g_hAppIcon = nullptr;
+inline HICON CreateIslandAppIcon(int size = 32);
+
 inline void AddTrayIcon(HWND hwnd) {
+    if (!g_hAppIcon) g_hAppIcon = CreateIslandAppIcon(32);
     g_nid.cbSize = sizeof(NOTIFYICONDATAW);
     g_nid.hWnd = hwnd;
     g_nid.uID = TRAY_ICON_ID;
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAYICON;
-    g_nid.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+    g_nid.hIcon = g_hAppIcon ? g_hAppIcon : LoadIcon(nullptr, IDI_APPLICATION);
     wcscpy_s(g_nid.szTip, L"Island (Alt+G — Игровой режим, ПКМ — Настройки)");
 
     Shell_NotifyIconW(NIM_ADD, &g_nid);
@@ -1057,5 +1193,9 @@ inline void RemoveTrayIcon() {
     if (g_nid.hWnd) {
         Shell_NotifyIconW(NIM_DELETE, &g_nid);
         g_nid.hWnd = nullptr;
+    }
+    if (g_hAppIcon) {
+        DestroyIcon(g_hAppIcon);
+        g_hAppIcon = nullptr;
     }
 }

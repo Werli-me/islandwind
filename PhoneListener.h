@@ -173,8 +173,8 @@ inline void DrawPhoneTab(float left, float top, float right, const POINT& mp) {
 
 #if USE_SMTC
 using namespace winrt;
-using namespace Windows::UI::Notifications;
-using namespace Windows::UI::Notifications::Management;
+using namespace winrt::Windows::UI::Notifications;
+using namespace winrt::Windows::UI::Notifications::Management;
 
 struct SeenToastRecord {
     uint32_t id = 0;
@@ -261,6 +261,9 @@ inline void StartPhoneListener(HWND hwnd) {
                             lowApp.find(L"параметры") != std::wstring::npos) {
                             continue;
                         }
+
+                        if (!appDisplayName.empty()) RegisterSeenNotifyApp(appDisplayName);
+                        if (!ShouldAllowNotification(appDisplayName, titleText)) continue;
 
                         // 3. Проверяем по подписи текста (ID + Заголовок + Текст), чтобы ловить обновления
                         // уведомлений с тем же ID, когда в один чат приходит несколько сообщений подряд

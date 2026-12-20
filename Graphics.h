@@ -322,7 +322,8 @@ inline ID2D1PathGeometry* BuildDockedGeometry(float left, float top, float right
     return pGeo;
 }
 
-inline void DrawIslandCapsule(float left, float top, float right, float bottom, float radius) {
+inline void DrawIslandCapsule(float left, float top, float right, float bottom, float radius,
+    ID2D1Bitmap* pBackdrop = nullptr, float backdropOpacity = 0.0f) {
     ApplyConfigBrushes();
 
     // 1. Внешнее неоновое свечение (Ambient Glow) вокруг капсулы
@@ -338,7 +339,6 @@ inline void DrawIslandCapsule(float left, float top, float right, float bottom, 
         }
     }
 
-    // Вспомогательная лямбда для создания градиентной кисти 3D-стекла
     auto createGlassRimBrush = [&]() -> ID2D1LinearGradientBrush* {
         if (!g_cfg.fxGlassRim) return nullptr;
         D2D1_GRADIENT_STOP stops[3] = {
@@ -357,17 +357,43 @@ inline void DrawIslandCapsule(float left, float top, float right, float bottom, 
         return pRim;
         };
 
+    auto drawBackdropCover = [&]() {
+        if (!pBackdrop || backdropOpacity <= 0.005f) return;
+        D2D1_SIZE_F bmpSz = pBackdrop->GetSize();
+        if (bmpSz.width <= 0.0f || bmpSz.height <= 0.0f) return;
+
+        float padX = g_cfg.dockToTop ? 8.0f : 0.0f;
+        float boxW = (right - left) + padX * 2.0f;
+        float boxH = bottom - top;
+        float scale = std::max(boxW / bmpSz.width, boxH / bmpSz.height);
+        float drawW = bmpSz.width * scale;
+        float drawH = bmpSz.height * scale;
+        float cx = (left + right) * 0.5f;
+        float cy = (top + bottom) * 0.5f;
+
+        D2D1_RECT_F dst = D2D1::RectF(cx - drawW * 0.5f, cy - drawH * 0.5f, cx + drawW * 0.5f, cy + drawH * 0.5f);
+        g_pRT->DrawBitmap(pBackdrop, dst, 0.22f * backdropOpacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+
+        // Мягкое затемнение поверх обложки для читаемости текста
+        g_pBrushIcon->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.34f * backdropOpacity));
+        g_pRT->FillRectangle(D2D1::RectF(left - padX, top, right + padX, bottom), g_pBrushIcon);
+        };
+
+    const bool hasBeats = (g_cfg.beatCirclesMode != 0 && (g_extras.smoothLevel >= 0.01f || !g_extras.beatRings.empty()));
+    const bool hasCover = (pBackdrop != nullptr && backdropOpacity > 0.005f);
+
     if (!g_cfg.dockToTop) {
         D2D1_ROUNDED_RECT capsule = D2D1::RoundedRect(D2D1::RectF(left, top, right, bottom), radius, radius);
         g_pRT->FillRoundedRectangle(capsule, g_pBrushBg);
 
-        if (g_cfg.beatCirclesMode != 0 && (g_extras.smoothLevel >= 0.01f || !g_extras.beatRings.empty())) {
+        if (hasCover || hasBeats) {
             ID2D1RoundedRectangleGeometry* pRoundGeo = nullptr;
             ID2D1Layer* pLayer = nullptr;
             if (SUCCEEDED(g_pD2DFactory->CreateRoundedRectangleGeometry(capsule, &pRoundGeo)) &&
                 SUCCEEDED(g_pRT->CreateLayer(&pLayer))) {
                 g_pRT->PushLayer(D2D1::LayerParameters(D2D1::RectF(left, top, right, bottom), pRoundGeo), pLayer);
-                DrawBeatCircles(left, top, right, bottom);
+                drawBackdropCover();
+                if (hasBeats) DrawBeatCircles(left, top, right, bottom);
                 g_pRT->PopLayer();
             }
             if (pLayer) pLayer->Release();
@@ -392,12 +418,12 @@ inline void DrawIslandCapsule(float left, float top, float right, float bottom, 
     if (pFillGeo) {
         g_pRT->FillGeometry(pFillGeo, g_pBrushBg);
 
-        if (g_cfg.beatCirclesMode != 0 && (g_extras.smoothLevel >= 0.01f || !g_extras.beatRings.empty())) {
+        if (hasCover || hasBeats) {
             ID2D1Layer* pLayer = nullptr;
             if (SUCCEEDED(g_pRT->CreateLayer(&pLayer))) {
-                g_pRT->PushLayer(D2D1::LayerParameters(D2D1::RectF(left, top, right, bottom), pFillGeo), pLayer);
-                g_pRT->PushLayer(D2D1::LayerParameters(D2D1::RectF(left, top, right, bottom), pFillGeo), pLayer);
-                DrawBeatCircles(left, top, right, bottom);
+                g_pRT->PushLayer(D2D1::LayerParameters(D2D1::RectF(left - 8.0f, top, right + 8.0f, bottom), pFillGeo), pLayer);
+                drawBackdropCover();
+                if (hasBeats) DrawBeatCircles(left, top, right, bottom);
                 g_pRT->PopLayer();
                 pLayer->Release();
             }
@@ -765,4 +791,104 @@ inline void CleanupGraphics() {
         DeleteObject(g_hBitmap);
         DeleteDC(g_memDC);
     }
+}
+
+inline HICON CreateIslandAppIcon(int size) {
+    // Если рядом с .exe положить свой файл island.ico — подхватится он
+    std::wstring customPath = GetAppDirPath() + L"island.ico";
+    HICON hCustom = static_cast<HICON>(LoadImageW(
+        nullptr, customPath.c_str(), IMAGE_ICON, size, size, LR_LOADFROMFILE));
+    if (hCustom) return hCustom;
+
+    if (!g_pD2DFactory) return nullptr;
+
+    HDC screenDC = GetDC(nullptr);
+    HDC memDC = CreateCompatibleDC(screenDC);
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = size;
+    bmi.bmiHeader.biHeight = -size;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* pvBits = nullptr;
+    HBITMAP hColorBmp = CreateDIBSection(memDC, &bmi, DIB_RGB_COLORS, &pvBits, nullptr, 0);
+    ReleaseDC(nullptr, screenDC);
+
+    if (!hColorBmp || !pvBits) {
+        if (hColorBmp) DeleteObject(hColorBmp);
+        DeleteDC(memDC);
+        return nullptr;
+    }
+    memset(pvBits, 0, static_cast<size_t>(size) * size * 4);
+    HBITMAP hOldBmp = static_cast<HBITMAP>(SelectObject(memDC, hColorBmp));
+
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        0, 0, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT
+    );
+
+    ID2D1DCRenderTarget* pRT = nullptr;
+    if (SUCCEEDED(g_pD2DFactory->CreateDCRenderTarget(&props, &pRT)) && pRT) {
+        RECT rc = { 0, 0, size, size };
+        pRT->BindDC(memDC, &rc);
+        pRT->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+        ID2D1SolidColorBrush* br = nullptr;
+        pRT->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &br);
+
+        if (br) {
+            float s = static_cast<float>(size) / 32.0f;
+            pRT->BeginDraw();
+            pRT->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+
+            // Тёмная скруглённая плитка
+            D2D1_ROUNDED_RECT tile = D2D1::RoundedRect(
+                D2D1::RectF(1.5f * s, 1.5f * s, 30.5f * s, 30.5f * s), 8.5f * s, 8.5f * s);
+            br->SetColor(D2D1::ColorF(0.11f, 0.12f, 0.15f, 1.0f));
+            pRT->FillRoundedRectangle(tile, br);
+            br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f));
+            pRT->DrawRoundedRectangle(tile, br, 1.2f * s);
+
+            // Капсула Dynamic Island по центру
+            D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(
+                D2D1::RectF(5.5f * s, 10.5f * s, 26.5f * s, 21.5f * s), 5.5f * s, 5.5f * s);
+            br->SetColor(D2D1::ColorF(0.03f, 0.03f, 0.04f, 1.0f));
+            pRT->FillRoundedRectangle(pill, br);
+            br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.38f));
+            pRT->DrawRoundedRectangle(pill, br, 1.1f * s);
+
+            // Белая и акцентная точки внутри капсулы
+            br->SetColor(D2D1::ColorF(0.96f, 0.97f, 1.0f, 1.0f));
+            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(11.5f * s, 16.0f * s), 2.1f * s, 2.1f * s), br);
+
+            br->SetColor(ColorFromRef(g_cfg.accentColor, 1.0f));
+            pRT->FillEllipse(D2D1::Ellipse(D2D1::Point2F(20.5f * s, 16.0f * s), 2.3f * s, 2.3f * s), br);
+
+            pRT->EndDraw();
+            br->Release();
+        }
+        pRT->Release();
+    }
+
+    GdiFlush();
+    SelectObject(memDC, hOldBmp);
+    DeleteDC(memDC);
+
+    size_t rowBytes = ((static_cast<size_t>(size) + 15) / 16) * 2;
+    std::vector<BYTE> maskBits(rowBytes * size, 0);
+    HBITMAP hMaskBmp = CreateBitmap(size, size, 1, 1, maskBits.data());
+
+    ICONINFO ii = {};
+    ii.fIcon = TRUE;
+    ii.hbmColor = hColorBmp;
+    ii.hbmMask = hMaskBmp;
+    HICON hIcon = CreateIconIndirect(&ii);
+
+    if (hMaskBmp) DeleteObject(hMaskBmp);
+    DeleteObject(hColorBmp);
+    return hIcon;
 }

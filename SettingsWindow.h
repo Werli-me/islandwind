@@ -16,6 +16,8 @@ inline int g_cfgPage = 0;
 inline int g_cfgDragSlider = -1;
 inline int g_cfgDragTabRow = -1;
 inline int g_eyedropperMode = 0;
+inline bool g_cfgTypingFilter = false;
+inline std::vector<std::wstring> g_cfgFilterPresets;
 
 struct CfgHitZone {
     int id = 0;
@@ -496,25 +498,95 @@ inline void RenderSettingsWindow(HWND hwnd) {
 
     // ---------------- СТРАНИЦА 4: УВЕДОМЛЕНИЯ ----------------
     else if (g_cfgPage == 4) {
-        drawText(L"Уведомления и Телефон", g_pTextFormatHeader, D2D1::RectF(CL, 20, CR, 52), cText);
-        drawText(L"Интеграция через «Связь с телефоном»", g_pTextFormatSmallMuted, D2D1::RectF(CL + 2, 62, CR, 80), cMuted);
+        drawText(L"Уведомления и Телефон", g_pTextFormatHeader, D2D1::RectF(CL, 16, CR, 46), cText);
+        drawText(L"Режим «Не беспокоить» и интеграция с уведомлениями Windows", g_pTextFormatSmallMuted, D2D1::RectF(CL + 2, 50, CR, 66), cMuted);
 
-        D2D1_RECT_F card = D2D1::RectF(CL, 86, CR, 230);
+        D2D1_RECT_F card = D2D1::RectF(CL, 72, CR, 326);
         fillRR(card, 14.0f, cCard);
         drawRR(card, 14.0f, cBorder);
 
-        drawIconBadge(CL + 18, 108, L"\u23F1");
-        drawText(L"Длительность всплывающего баннера", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 100, CL + 310, 122), cText);
-        drawText(L"Через сколько секунд скрывать пуш", g_pTextFormatSmallMuted, D2D1::RectF(CL + 64, 120, CL + 310, 140), cMuted);
-        drawSliderControl(506, CL + 310, CR - 18, 120, (g_cfg.popupDurationSec - 2.0f) / 6.0f, std::to_wstring(g_cfg.popupDurationSec) + L" сек");
+        drawIconBadge(CL + 18, 88, L"\u263E");
+        drawText(L"Не беспокоить (DND)", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 80, CR - 80, 102), cText);
+        drawText(L"Отключает всплывающие баннеры и звук, но сохраняет сообщения в истории", g_pTextFormatSmallMuted, D2D1::RectF(CL + 64, 100, CR - 80, 120), cMuted);
+        drawSwitch(403, CR - 20, 102, g_cfg.dndMode);
 
-        drawLine(CL + 18, 158, CR - 18, 158, cBorder);
+        drawLine(CL + 18, 134, CR - 18, 134, cBorder);
 
-        drawIconBadge(CL + 18, 176, L"\U0001F514");
-        drawText(L"Звуковой сигнал при уведомлении", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 170, CR - 80, 192), cText);
-        drawText(L"Короткий системный сигнал при входящем звонке или сообщении", g_pTextFormatSmallMuted, D2D1::RectF(CL + 64, 190, CR - 80, 210), cMuted);
-        drawSwitch(401, CR - 20, 190, g_cfg.soundOnNotify);
-    }
+        drawIconBadge(CL + 18, 150, L"\U0001F4AC");
+        drawText(L"Всплывающие уведомления", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 142, CR - 80, 164), cText);
+        drawText(L"Автоматически раскрывать остров при новых сообщениях и звонках", g_pTextFormatSmallMuted, D2D1::RectF(CL + 64, 162, CR - 80, 182), cMuted);
+        drawSwitch(402, CR - 20, 164, g_cfg.showNotifyPopups);
+
+        drawLine(CL + 18, 196, CR - 18, 196, cBorder);
+
+        drawIconBadge(CL + 18, 212, L"\u23F1");
+        drawText(L"Длительность всплывающего баннера", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 204, CL + 310, 226), cText);
+        drawText(L"Через сколько секунд скрывать пуш", g_pTextFormatSmallMuted, D2D1::RectF(CL + 64, 224, CL + 310, 244), cMuted);
+        drawSliderControl(506, CL + 310, CR - 18, 224, (g_cfg.popupDurationSec - 2.0f) / 6.0f, std::to_wstring(g_cfg.popupDurationSec) + L" сек");
+
+        drawLine(CL + 18, 258, CR - 18, 258, cBorder);
+
+        drawIconBadge(CL + 18, 274, L"\U0001F514");
+        drawText(L"Звуковой сигнал при уведомлении", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 266, CR - 80, 288), cText);
+        drawText(L"Короткий системный сигнал при входящем звонке или сообщении", g_pTextFormatSmallMuted, D2D1::RectF(CL + 64, 286, CR - 80, 306), cMuted);
+        drawSwitch(401, CR - 20, 288, g_cfg.soundOnNotify);
+
+        drawText(L"Фильтр по приложениям", g_pTextFormatSmallMuted, D2D1::RectF(CL + 2, 336, CR, 354), cMuted);
+
+        D2D1_RECT_F card2 = D2D1::RectF(CL, 358, CR, 608);
+        fillRR(card2, 14.0f, cCard);
+        drawRR(card2, 14.0f, cBorder);
+
+        drawIconBadge(CL + 18, 378, L"\u25A6");
+        drawText(L"Какие уведомления принимать", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 368, CR - 20, 390), cText);
+        drawPillChoice(404, CL + 64, 396, 134, L"Все приложения", !g_cfg.notifyFilterEnabled);
+        drawPillChoice(405, CL + 206, 396, 146, L"Только выбранные", g_cfg.notifyFilterEnabled);
+
+        drawLine(CL + 18, 438, CR - 18, 438, cBorder);
+
+        drawText(L"Быстрый выбор (нажмите на нужные приложения):", g_pTextFormatSmallMuted, D2D1::RectF(CL + 22, 446, CR - 20, 464), cMuted);
+
+        g_cfgFilterPresets = { L"Telegram", L"exteraGram", L"Discord", L"WhatsApp", L"VK", L"Steam" };
+        {
+            std::lock_guard<std::mutex> lock(g_notifyFilterMutex);
+            for (const auto& seen : g_seenNotifyApps) {
+                if (g_cfgFilterPresets.size() >= 8) break;
+                bool dup = false;
+                for (const auto& p : g_cfgFilterPresets) {
+                    if (TrimLowerW(p) == TrimLowerW(seen)) { dup = true; break; }
+                }
+                if (!dup) g_cfgFilterPresets.push_back(seen);
+            }
+        }
+
+        float chipW = (CR - CL - 44.0f - 24.0f) / 4.0f;
+        for (size_t i = 0; i < g_cfgFilterPresets.size() && i < 8; ++i) {
+            int col = static_cast<int>(i % 4);
+            int row = static_cast<int>(i / 4);
+            float x = CL + 22.0f + col * (chipW + 8.0f);
+            float y = 470.0f + row * 36.0f;
+            bool sel = g_cfg.notifyFilterEnabled && IsAppSelectedInFilter(g_cfgFilterPresets[i]);
+            drawPillChoice(410 + static_cast<int>(i), x, y, chipW, g_cfgFilterPresets[i].c_str(), sel);
+        }
+
+        drawLine(CL + 18, 546, CR - 18, 546, cBorder);
+
+        D2D1_RECT_F inR = D2D1::RectF(CL + 22.0f, 558.0f, CR - 22.0f, 594.0f);
+        fillRR(inR, 9.0f, D2D1::ColorF(0.08f, 0.08f, 0.10f, 1.0f));
+        drawRR(inR, 9.0f, g_cfgTypingFilter ? cAccent : cBorder, g_cfgTypingFilter ? 1.5f : 1.0f);
+        AddHit(406, inR);
+
+        std::wstring filterShow;
+        {
+            std::lock_guard<std::mutex> lock(g_notifyFilterMutex);
+            filterShow = g_cfg.notifyAllowedApps;
+        }
+        std::wstring disp = filterShow.empty()
+            ? (g_cfgTypingFilter ? L"|" : L"Список через запятую (нажмите для ввода)...")
+            : (filterShow + (g_cfgTypingFilter ? L"|" : L""));
+        drawText(disp, g_pTextFormatLeftSub, D2D1::RectF(inR.left + 12.0f, inR.top, inR.right - 12.0f, inR.bottom),
+            filterShow.empty() ? cMuted : cText);
+            }
 
     // ---------------- СТРАНИЦА 5: ВКЛАДКИ ----------------
     else if (g_cfgPage == 5) {
@@ -603,7 +675,7 @@ inline void RenderSettingsWindow(HWND hwnd) {
         drawText(L"Система", g_pTextFormatHeader, D2D1::RectF(CL, 20, CR, 52), cText);
         drawText(L"Системные индикаторы и поведение в Windows", g_pTextFormatSmallMuted, D2D1::RectF(CL + 2, 62, CR, 80), cMuted);
 
-        D2D1_RECT_F card = D2D1::RectF(CL, 86, CR, 422);
+        D2D1_RECT_F card = D2D1::RectF(CL, 86, CR, 488);
         fillRR(card, 14.0f, cCard);
         drawRR(card, 14.0f, cBorder);
 
@@ -640,6 +712,13 @@ inline void RenderSettingsWindow(HWND hwnd) {
         drawText(L"Запускать вместе с Windows", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 362, CR - 80, 384), cText);
         drawText(L"Автоматический старт программы при входе в систему", g_pTextFormatSmallMuted, D2D1::RectF(CL + 64, 382, CR - 80, 402), cMuted);
         drawSwitch(605, CR - 20, 382, autoStart);
+
+        drawLine(CL + 18, 416, CR - 18, 416, cBorder);
+
+        drawIconBadge(CL + 18, 436, L"\U0001F50A");
+        drawText(L"Индикатор громкости в острове", g_pTextFormatLeftTitle, D2D1::RectF(CL + 64, 428, CR - 80, 450), cText);
+        drawText(L"Показывать полосу громкости при регулировке звука с клавиатуры или микшера", g_pTextFormatSmallMuted, D2D1::RectF(CL + 64, 448, CR - 80, 468), cMuted);
+        drawSwitch(607, CR - 20, 448, g_cfg.showVolumeOsd);
     }
 
     g_pCfgRT->EndDraw();
@@ -850,6 +929,7 @@ inline LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         for (int i = 0; i < 8; ++i) {
             if (PtInRectF(SidebarItemRect(i), mx, my)) {
                 g_cfgPage = i;
+                g_cfgTypingFilter = false;
                 RenderSettingsWindow(hwnd);
                 return 0;
             }
@@ -925,6 +1005,22 @@ inline LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 case 313: g_cfg.beatCirclesMode = 3; break;
 
                 case 401: g_cfg.soundOnNotify = !g_cfg.soundOnNotify; break;
+                case 402:
+                    g_cfg.showNotifyPopups = !g_cfg.showNotifyPopups;
+                    if (!g_cfg.showNotifyPopups) g_phoneEvent.hasActiveEvent = false;
+                    break;
+                case 403:
+                    g_cfg.dndMode = !g_cfg.dndMode;
+                    if (g_cfg.dndMode) g_phoneEvent.hasActiveEvent = false;
+                    break;
+                case 404: g_cfg.notifyFilterEnabled = false; g_cfgTypingFilter = false; break;
+                case 405: g_cfg.notifyFilterEnabled = true; break;
+                case 406:
+                    g_cfg.notifyFilterEnabled = true;
+                    g_cfgTypingFilter = true;
+                    RenderSettingsWindow(hwnd);
+                    return 0;
+
 
                 case 450: g_cfg.petType = 0; break;
                 case 451: g_cfg.petType = 1; break;
@@ -935,6 +1031,7 @@ inline LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 case 603: g_cfg.showCpuCompact = !g_cfg.showCpuCompact; break;
                 case 605: SetAutoStart(!IsAutoStartEnabled()); break;
                 case 606: g_cfg.showMicMuteCompact = !g_cfg.showMicMuteCompact; break;
+                case 607: g_cfg.showVolumeOsd = !g_cfg.showVolumeOsd; break;
 
                 case 750: ResetTabOrder(); break;
                 case 751: g_cfg.showTabBadges = !g_cfg.showTabBadges; break;
@@ -979,6 +1076,11 @@ inline LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 if (h.id >= 230 && h.id < 236) {
                     g_cfg.bgColor = kBgPresets[h.id - 230];
                 }
+                if (h.id >= 410 && h.id < 410 + static_cast<int>(g_cfgFilterPresets.size())) {
+                    g_cfg.notifyFilterEnabled = true;
+                    ToggleAppInFilter(g_cfgFilterPresets[h.id - 410]);
+                }
+                if (h.id != 406) g_cfgTypingFilter = false;
 
                 NotifyIslandChanged();
                 RenderSettingsWindow(hwnd);
@@ -993,6 +1095,45 @@ inline LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             g_cfgDragTabRow = -1;
             ReleaseCapture();
             RenderSettingsWindow(hwnd);
+        }
+        return 0;
+    }
+    case WM_KEYDOWN: {
+        if (g_cfgTypingFilter) {
+            if (wParam == VK_RETURN || wParam == VK_ESCAPE) {
+                g_cfgTypingFilter = false;
+                NotifyIslandChanged();
+                RenderSettingsWindow(hwnd);
+                return 0;
+            }
+            if (wParam == 'V' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+                std::wstring clip = ReadClipboardText(hwnd);
+                if (!clip.empty()) {
+                    std::lock_guard<std::mutex> lock(g_notifyFilterMutex);
+                    g_cfg.notifyAllowedApps += clip;
+                }
+                NotifyIslandChanged();
+                RenderSettingsWindow(hwnd);
+                return 0;
+            }
+        }
+        return 0;
+    }
+    case WM_CHAR: {
+        if (g_cfgTypingFilter) {
+            wchar_t ch = static_cast<wchar_t>(wParam);
+            {
+                std::lock_guard<std::mutex> lock(g_notifyFilterMutex);
+                if (ch == L'\b') {
+                    if (!g_cfg.notifyAllowedApps.empty()) g_cfg.notifyAllowedApps.pop_back();
+                }
+                else if (ch >= 32 && ch != 127 && g_cfg.notifyAllowedApps.size() < 200) {
+                    g_cfg.notifyAllowedApps.push_back(ch);
+                }
+            }
+            NotifyIslandChanged();
+            RenderSettingsWindow(hwnd);
+            return 0;
         }
         return 0;
     }
@@ -1024,7 +1165,8 @@ inline void OpenSettingsWindow() {
         wc.lpfnWndProc = SettingsWndProc;
         wc.hInstance = hInst;
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+        wc.hIcon = g_hAppIcon ? g_hAppIcon : LoadIcon(nullptr, IDI_APPLICATION);
+        wc.hIconSm = wc.hIcon;
         wc.lpszClassName = L"IslandSettingsWndClass";
         RegisterClassExW(&wc);
         registered = true;

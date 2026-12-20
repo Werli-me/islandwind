@@ -1045,18 +1045,27 @@ void RenderIsland(HWND hwnd) {
         ReleaseDC(nullptr, screenDC);
         return;
     }
-
+    
     const bool wantExpanded = g_state.isHovered || IsAnyTypingActive() ||
         g_state.isDraggingVolume || g_state.isDraggingTimeline || g_state.isDragOver ||
         g_phoneEvent.hasActiveEvent || g_state.isDraggingWindow ||
         g_state.isDraggingTabOnIsland || g_discord.isDraggingVol;
+
+    if (!wantExpanded || g_state.activeTab != Tab::Music || g_phoneEvent.hasActiveEvent) {
+        g_state.isMusicMenuOpen = false;
+        g_music.isSyncOpen = false;
+    }
 
     float left = IslandLeft();
     float top = ISLAND_TOP;
     float right = left + g_state.curW;
     float bottom = top + g_state.curH;
 
-    DrawIslandCapsule(left, top, right, bottom, g_state.curR);
+    float coverAlpha = (g_cfg.fxVinylBackdrop && g_pAlbumBitmap &&
+        g_state.activeTab == Tab::Music && !g_phoneEvent.hasActiveEvent && g_state.curH > 65.0f)
+        ? std::clamp((g_state.curH - 65.0f) / 60.0f, 0.0f, 1.0f)
+        : 0.0f;
+    DrawIslandCapsule(left, top, right, bottom, g_state.curR, coverAlpha > 0.0f ? g_pAlbumBitmap : nullptr, coverAlpha);
 
     const bool hasMiniBadge = (GetTickCount64() < g_extras.miniBadgeUntil && !g_extras.miniBadgeText.empty());
     const bool showMuteDot = false;
@@ -1066,118 +1075,147 @@ void RenderIsland(HWND hwnd) {
         float cy = (top + compactBottom) * 0.5f;
         DrawDiscordDetachedDot(mp);
 
-        float rightContentLimit = right - 10.0f;
-        if (hasMiniBadge) {
-            D2D1_RECT_F pillR = D2D1::RectF(right - 68.0f, cy - 11.0f, right - 6.0f, cy + 11.0f);
-            FillRR(pillR, 9.0f, g_extras.miniBadgeAccent
-                ? ColorFromRef(GetActiveAccentRef(), 0.28f)
-                : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
-            g_pRT->DrawText(g_extras.miniBadgeText.c_str(), (UINT32)g_extras.miniBadgeText.size(),
-                g_pTextFormatBadge, pillR, g_extras.miniBadgeAccent ? g_pBrushAccent : g_pBrushText);
-            rightContentLimit = right - 72.0f;
-        }
-        else if (showMuteDot) {
-            D2D1_RECT_F muteR = D2D1::RectF(right - 26.0f, cy - 9.0f, right - 8.0f, cy + 9.0f);
-            FillRR(muteR, 9.0f, D2D1::ColorF(0.95f, 0.25f, 0.28f, 0.32f));
-            g_pRT->DrawText(L"\U0001F507", 2, g_pTextFormatBadge, muteR, g_pBrushText);
-            rightContentLimit = right - 30.0f;
-        }
+        const bool showVolOsd = (GetTickCount64() < g_extras.volumeOsdUntil);
+        if (showVolOsd) {
+            float vol = g_extras.lastSysMute ? 0.0f : std::clamp(g_music.volume, 0.0f, 1.0f);
+            g_extras.smoothVolOsd = Lerp(g_extras.smoothVolOsd, vol, 0.35f);
+            if (std::fabs(g_extras.smoothVolOsd - vol) > 0.005f) g_hasScrolling = true;
 
-        float extraRightW = hasMiniBadge ? 62.0f : (showMuteDot ? 22.0f : 0.0f);
+            const wchar_t* ico = (g_extras.lastSysMute || vol <= 0.001f) ? L"\U0001F507" : L"\U0001F50A";
+            g_pRT->DrawText(ico, (UINT32)wcslen(ico), g_pTextFormatSub,
+                D2D1::RectF(left + 8.0f, top, left + 34.0f, compactBottom),
+                g_extras.lastSysMute ? g_pBrushTextMuted : g_pBrushAccent);
 
-        if (g_cfg.gameModeActive) {
-            float hudW = CalcGameHudCompactWidth() + extraRightW;
-            if (std::fabs(g_state.targetW - hudW) > 0.5f) {
-                g_state.targetW = hudW;
-                g_state.isAnimating = true;
-            }
-            DrawGameModeCompactHud(left, top, (hasMiniBadge || showMuteDot) ? rightContentLimit : right, compactBottom);
-        }
-        else if (g_music.isPlaying && g_cfg.showMusicCompact) {
-            g_state.targetW = std::max(185.0f, g_cfg.compactW) + extraRightW;
-
-            float textLeft = left + 12.0f;
-            if (g_pAlbumBitmap) {
-                float coverSz = std::clamp(g_cfg.compactH - 10.0f, 18.0f, 38.0f);
-                float coverTop = cy - coverSz * 0.5f;
-                D2D1_RECT_F miniCover = D2D1::RectF(left + 7.0f, coverTop, left + 7.0f + coverSz, coverTop + coverSz);
-                DrawRoundedBitmap(g_pAlbumBitmap, miniCover, std::min(8.0f, coverSz * 0.25f));
-                textLeft = left + 12.0f + coverSz;
-            }
-            else {
-                D2D1_RECT_F noteRect = D2D1::RectF(left + 8.0f, top, left + 26.0f, compactBottom);
-                g_pRT->DrawText(L"\u266B", 1, g_pTextFormatTitle, noteRect, g_pBrushAccent);
-                textLeft = left + 28.0f;
+            D2D1_RECT_F tr = D2D1::RectF(left + 38.0f, cy - 3.5f, right - 46.0f, cy + 3.5f);
+            FillRR(tr, 3.5f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+            float fillW = (tr.right - tr.left) * std::clamp(g_extras.smoothVolOsd, 0.0f, 1.0f);
+            if (fillW > 2.0f) {
+                FillRR(D2D1::RectF(tr.left, tr.top, tr.left + fillW, tr.bottom), 3.5f,
+                    g_extras.lastSysMute ? D2D1::ColorF(0.95f, 0.30f, 0.32f, 0.90f) : ColorFromRef(GetActiveAccentRef(), 1.0f));
             }
 
-            float eqReserve = (g_cfg.showEqualizer && !hasMiniBadge && !showMuteDot) ? 22.0f : 0.0f;
-            if (g_cfg.showEqualizer && !hasMiniBadge && !showMuteDot) {
-                DrawMiniEqualizer(right - 8.0f, cy, true);
-            }
-
-            D2D1_RECT_F textRect = D2D1::RectF(textLeft, top, rightContentLimit - eqReserve, compactBottom);
-            if (curLyric.valid) {
-                DrawHighlightedLyric(SLOT_COMPACT, curLyric, g_pTextFormatLyrics, textRect);
-            }
-            else {
-                DrawScrollingText(SLOT_COMPACT, g_music.title, g_pTextFormatSub, textRect, g_pBrushText);
-            }
-        }
-        else if (g_cfg.minimalCompact) {
-            std::wstring clockStr = GetClockString();
-            std::wstring degStr = g_weather.info.loaded ? FormatTemp(g_weather.info.temp) : L"...";
-
-            float newTargetW = std::clamp(g_cfg.compactW, 114.0f, 185.0f) + extraRightW;
-            if (std::fabs(g_state.targetW - newTargetW) > 0.5f) {
-                g_state.targetW = newTargetW;
-                g_state.isAnimating = true;
-            }
-
-            D2D1_RECT_F timeRect = D2D1::RectF(left + 12.0f, top, left + 58.0f, compactBottom);
-            g_pRT->DrawText(clockStr.c_str(), (UINT32)clockStr.size(), g_pTextFormatLeftTitle, timeRect, g_pBrushText);
-
-            if (!hasMiniBadge) {
-                float wxRight = showMuteDot ? rightContentLimit : right;
-                if (g_weather.info.loaded) {
-                    DrawWeatherIcon(WxKindFromCode(g_weather.info.code), g_weather.info.isDay,
-                        wxRight - 38.0f, cy, 14.0f);
-                }
-                D2D1_RECT_F tempRect = D2D1::RectF(wxRight - 29.0f, top, wxRight - 6.0f, compactBottom);
-                g_pRT->DrawText(degStr.c_str(), (UINT32)degStr.size(), g_pTextFormatLeftTitle, tempRect, g_pBrushText);
-            }
+            std::wstring lbl = g_extras.lastSysMute
+                ? L"MUTE"
+                : (std::to_wstring(static_cast<int>(std::round(vol * 100.0f))) + L"%");
+            g_pRT->DrawText(lbl.c_str(), (UINT32)lbl.size(), g_pTextFormatTime,
+                D2D1::RectF(right - 44.0f, top, right - 8.0f, compactBottom),
+                g_extras.lastSysMute ? g_pBrushTextMuted : g_pBrushText);
         }
         else {
-            std::wstring timeAndWeather = GetClockString() + L"  |  " + g_weather.city + L" " + g_weather.tempCompact;
-            if (g_cfg.showCpuCompact) {
-                timeAndWeather += L"  |  CPU " + std::to_wstring(g_game.cpuPct.load()) + L"%";
+
+            float rightContentLimit = right - 10.0f;
+            if (hasMiniBadge) {
+                D2D1_RECT_F pillR = D2D1::RectF(right - 68.0f, cy - 11.0f, right - 6.0f, cy + 11.0f);
+                FillRR(pillR, 9.0f, g_extras.miniBadgeAccent
+                    ? ColorFromRef(GetActiveAccentRef(), 0.28f)
+                    : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+                g_pRT->DrawText(g_extras.miniBadgeText.c_str(), (UINT32)g_extras.miniBadgeText.size(),
+                    g_pTextFormatBadge, pillR, g_extras.miniBadgeAccent ? g_pBrushAccent : g_pBrushText);
+                rightContentLimit = right - 72.0f;
+            }
+            else if (showMuteDot) {
+                D2D1_RECT_F muteR = D2D1::RectF(right - 26.0f, cy - 9.0f, right - 8.0f, cy + 9.0f);
+                FillRR(muteR, 9.0f, D2D1::ColorF(0.95f, 0.25f, 0.28f, 0.32f));
+                g_pRT->DrawText(L"\U0001F507", 2, g_pTextFormatBadge, muteR, g_pBrushText);
+                rightContentLimit = right - 30.0f;
             }
 
-            float contentWidth = g_cfg.compactW;
-            IDWriteTextLayout* pTempLayout = nullptr;
-            if (SUCCEEDED(g_pDWriteFactory->CreateTextLayout(
-                timeAndWeather.c_str(), (UINT32)timeAndWeather.size(), g_pTextFormatLeftSub, 500.0f, 30.0f, &pTempLayout))) {
-                DWRITE_TEXT_METRICS metrics = {};
-                pTempLayout->GetMetrics(&metrics);
-                contentWidth = metrics.width + 52.0f;
-                pTempLayout->Release();
+            float extraRightW = hasMiniBadge ? 62.0f : (showMuteDot ? 22.0f : 0.0f);
+
+            if (g_cfg.gameModeActive) {
+                float hudW = CalcGameHudCompactWidth() + extraRightW;
+                if (std::fabs(g_state.targetW - hudW) > 0.5f) {
+                    g_state.targetW = hudW;
+                    g_state.isAnimating = true;
+                }
+                DrawGameModeCompactHud(left, top, (hasMiniBadge || showMuteDot) ? rightContentLimit : right, compactBottom);
             }
+            else if (g_music.isPlaying && g_cfg.showMusicCompact) {
+                g_state.targetW = std::max(185.0f, g_cfg.compactW) + extraRightW;
 
-            float newTargetW = std::clamp(contentWidth, g_cfg.compactW, 275.0f) + extraRightW;
-            if (std::fabs(g_state.targetW - newTargetW) > 0.5f) {
-                g_state.targetW = newTargetW;
-                g_state.isAnimating = true;
+                float textLeft = left + 12.0f;
+                if (g_pAlbumBitmap) {
+                    float coverSz = std::clamp(g_cfg.compactH - 10.0f, 18.0f, 38.0f);
+                    float coverTop = cy - coverSz * 0.5f;
+                    D2D1_RECT_F miniCover = D2D1::RectF(left + 7.0f, coverTop, left + 7.0f + coverSz, coverTop + coverSz);
+                    DrawRoundedBitmap(g_pAlbumBitmap, miniCover, std::min(8.0f, coverSz * 0.25f));
+                    textLeft = left + 12.0f + coverSz;
+                }
+                else {
+                    D2D1_RECT_F noteRect = D2D1::RectF(left + 8.0f, top, left + 26.0f, compactBottom);
+                    g_pRT->DrawText(L"\u266B", 1, g_pTextFormatTitle, noteRect, g_pBrushAccent);
+                    textLeft = left + 28.0f;
+                }
+
+                float eqReserve = (g_cfg.showEqualizer && !hasMiniBadge && !showMuteDot) ? 22.0f : 0.0f;
+                if (g_cfg.showEqualizer && !hasMiniBadge && !showMuteDot) {
+                    DrawMiniEqualizer(right - 8.0f, cy, true);
+                }
+
+                D2D1_RECT_F textRect = D2D1::RectF(textLeft, top, rightContentLimit - eqReserve, compactBottom);
+                if (curLyric.valid) {
+                    DrawHighlightedLyric(SLOT_COMPACT, curLyric, g_pTextFormatLyrics, textRect);
+                }
+                else {
+                    DrawScrollingText(SLOT_COMPACT, g_music.title, g_pTextFormatSub, textRect, g_pBrushText);
+                }
             }
+            else if (g_cfg.minimalCompact) {
+                std::wstring clockStr = GetClockString();
+                std::wstring degStr = g_weather.info.loaded ? FormatTemp(g_weather.info.temp) : L"...";
 
-            if (g_weather.info.loaded && !hasMiniBadge && !showMuteDot) {
-                D2D1_RECT_F textRect = D2D1::RectF(left + 12.0f, top, right - 32.0f, compactBottom);
-                DrawScrollingText(SLOT_COMPACT, timeAndWeather, g_pTextFormatLeftSub, textRect, g_pBrushText);
+                float newTargetW = std::clamp(g_cfg.compactW, 114.0f, 185.0f) + extraRightW;
+                if (std::fabs(g_state.targetW - newTargetW) > 0.5f) {
+                    g_state.targetW = newTargetW;
+                    g_state.isAnimating = true;
+                }
 
-                DrawWeatherIcon(WxKindFromCode(g_weather.info.code), g_weather.info.isDay,
-                    right - 20.0f, cy, 16.0f);
+                D2D1_RECT_F timeRect = D2D1::RectF(left + 12.0f, top, left + 58.0f, compactBottom);
+                g_pRT->DrawText(clockStr.c_str(), (UINT32)clockStr.size(), g_pTextFormatLeftTitle, timeRect, g_pBrushText);
+
+                if (!hasMiniBadge) {
+                    float wxRight = showMuteDot ? rightContentLimit : right;
+                    if (g_weather.info.loaded) {
+                        DrawWeatherIcon(WxKindFromCode(g_weather.info.code), g_weather.info.isDay,
+                            wxRight - 38.0f, cy, 14.0f);
+                    }
+                    D2D1_RECT_F tempRect = D2D1::RectF(wxRight - 29.0f, top, wxRight - 6.0f, compactBottom);
+                    g_pRT->DrawText(degStr.c_str(), (UINT32)degStr.size(), g_pTextFormatLeftTitle, tempRect, g_pBrushText);
+                }
             }
             else {
-                D2D1_RECT_F textRect = D2D1::RectF(left + 10.0f, top, rightContentLimit, compactBottom);
-                DrawScrollingText(SLOT_COMPACT, timeAndWeather, g_pTextFormatLeftSub, textRect, g_pBrushText);
+                std::wstring timeAndWeather = GetClockString() + L"    " + g_weather.city + L" " + g_weather.tempCompact;
+                if (g_cfg.showCpuCompact) {
+                    timeAndWeather += L"   CPU " + std::to_wstring(g_game.cpuPct.load()) + L"%";
+                }
+
+                float contentWidth = g_cfg.compactW;
+                IDWriteTextLayout* pTempLayout = nullptr;
+                if (SUCCEEDED(g_pDWriteFactory->CreateTextLayout(
+                    timeAndWeather.c_str(), (UINT32)timeAndWeather.size(), g_pTextFormatLeftSub, 500.0f, 30.0f, &pTempLayout))) {
+                    DWRITE_TEXT_METRICS metrics = {};
+                    pTempLayout->GetMetrics(&metrics);
+                    contentWidth = metrics.width + 52.0f;
+                    pTempLayout->Release();
+                }
+
+                float newTargetW = std::clamp(contentWidth, g_cfg.compactW, 275.0f) + extraRightW;
+                if (std::fabs(g_state.targetW - newTargetW) > 0.5f) {
+                    g_state.targetW = newTargetW;
+                    g_state.isAnimating = true;
+                }
+
+                if (g_weather.info.loaded && !hasMiniBadge && !showMuteDot) {
+                    D2D1_RECT_F textRect = D2D1::RectF(left + 12.0f, top, right - 32.0f, compactBottom);
+                    DrawScrollingText(SLOT_COMPACT, timeAndWeather, g_pTextFormatLeftSub, textRect, g_pBrushText);
+
+                    DrawWeatherIcon(WxKindFromCode(g_weather.info.code), g_weather.info.isDay,
+                        right - 20.0f, cy, 16.0f);
+                }
+                else {
+                    D2D1_RECT_F textRect = D2D1::RectF(left + 10.0f, top, rightContentLimit, compactBottom);
+                    DrawScrollingText(SLOT_COMPACT, timeAndWeather, g_pTextFormatLeftSub, textRect, g_pBrushText);
+                }
             }
         }
     }
@@ -1254,6 +1292,19 @@ void RenderIsland(HWND hwnd) {
                         FillRR(dot, 3.0f, D2D1::ColorF(0.95f, 0.35f, 0.35f, 1.0f));
                     }
                 }
+            }
+
+            // Кнопка «☾» — режим «Не беспокоить»
+            {
+                D2D1_RECT_F dndR = GetDndBtnRect();
+                bool hotDnd = PtInRectF(dndR, mp.x, mp.y);
+                if (g_cfg.dndMode || hotDnd) {
+                    FillRR(dndR, 7.0f, g_cfg.dndMode
+                        ? ColorFromRef(GetActiveAccentRef(), hotDnd ? 0.34f : 0.24f)
+                        : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+                }
+                g_pRT->DrawText(L"\u263E", 1, g_pTextFormatTitle, dndR,
+                    (g_cfg.dndMode || hotDnd) ? g_pBrushAccent : g_pBrushTextMuted);
             }
 
             // Кнопка «⌃» — свернуть остров за верхний край экрана
@@ -1427,10 +1478,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
 
+            if (PtInRectF(GetDndBtnRect(), mouseX, mouseY)) {
+                g_cfg.dndMode = !g_cfg.dndMode;
+                if (g_cfg.dndMode) g_phoneEvent.hasActiveEvent = false;
+                TriggerMiniBadge(g_cfg.dndMode ? L"\u263E DND ВКЛ" : L"\U0001F514 DND ВЫКЛ", g_cfg.dndMode, 1600);
+                NotifyIslandChanged();
+                if (g_hSettingsWnd) RenderSettingsWindow(g_hSettingsWnd);
+                return 0;
+            }
+
             if (PtInRectF(GetTuckBtnRect(), mouseX, mouseY)) {
                 g_state.isTucked = true;
                 g_state.isHovered = false;
                 g_state.isMusicMenuOpen = false;
+                g_music.isSyncOpen = false;
                 SetWindowInputFocus(hwnd, false);
                 UpdateTargets();
                 RenderIsland(hwnd);
@@ -1443,6 +1504,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 if (PtInRectF(GetTabRect(i, visCount), mouseX, mouseY)) {
                     SetWindowInputFocus(hwnd, false);
                     g_phoneEvent.hasActiveEvent = false;
+                    if (g_state.activeTab != visTabs[i]) {
+                        g_state.isMusicMenuOpen = false;
+                        g_music.isSyncOpen = false;
+                    }
                     g_state.activeTab = visTabs[i];
                     if (i > 0) {
                         g_state.isDraggingTabOnIsland = true;
@@ -1700,14 +1765,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             g_phoneList.insert(g_phoneList.begin(), *item);
             ClampPhoneScroll();
 
-            if (item->showPopup) {
+            if (item->showPopup && g_cfg.showNotifyPopups && !g_cfg.dndMode) {
                 g_phoneEvent.hasActiveEvent = true;
                 g_phoneEvent.isCall = item->isCall;
                 g_phoneEvent.appName = item->appName;
                 g_phoneEvent.title = item->title;
                 g_phoneEvent.body = item->body;
                 g_phoneEvent.timestamp = GetTickCount64();
-                if (g_cfg.soundOnNotify) MessageBeep(MB_OK);
+                if (g_cfg.soundOnNotify && !g_cfg.dndMode) MessageBeep(MB_OK);
                 UpdateTargets();
             }
             delete item;
@@ -1724,6 +1789,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             HMENU hMenu = CreatePopupMenu();
             AppendMenuW(hMenu, MF_STRING, ID_TRAY_SETTINGS, L"Настройки Island...");
             AppendMenuW(hMenu, MF_STRING, ID_TRAY_GAMEMODE, g_cfg.gameModeActive ? L"Выключить Игровой режим (Alt+G)" : L"Включить Игровой режим (Alt+G)");
+            AppendMenuW(hMenu, MF_STRING, ID_TRAY_DND, g_cfg.dndMode ? L"Выключить «Не беспокоить»" : L"Включить «Не беспокоить»");
             AppendMenuW(hMenu, MF_STRING, ID_TRAY_TOGGLE, L"Показать / Скрыть остров");
             AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(hMenu, MF_STRING, ID_TRAY_EXIT, L"Выход");
@@ -1760,6 +1826,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             PostQuitMessage(0);
             break;
         }
+        case ID_TRAY_DND:
+            g_cfg.dndMode = !g_cfg.dndMode;
+            if (g_cfg.dndMode) g_phoneEvent.hasActiveEvent = false;
+            NotifyIslandChanged();
+            if (g_hSettingsWnd) RenderSettingsWindow(g_hSettingsWnd);
+            break;
         }
         return 0;
     }
@@ -1830,8 +1902,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (g_state.curH < 80.0f && g_cfg.wheelVolumeCompact) {
             float step = (delta > 0) ? 0.04f : -0.04f;
             SetSystemVolume(GetSystemVolume() + step);
-            int pct = static_cast<int>(std::round(g_music.volume * 100.0f));
-            TriggerMiniBadge(L"\U0001F50A " + std::to_wstring(pct) + L"%", true, 1600);
+            g_extras.lastSysVol = g_music.volume;
+            g_extras.lastSysMute = GetSystemMute();
+            g_extras.volumeOsdUntil = GetTickCount64() + 1800;
             UpdateTargets();
             RenderIsland(hwnd);
             return 0;
@@ -2163,6 +2236,38 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             PollDiscordMicLevel();
             UpdateBeatPhysics(GetAudioPeakLevel(), g_music.isPlaying);
 
+            bool volOsdChanged = false;
+            {
+                static ULONGLONG s_lastVolPoll = 0;
+                static bool s_hadVolOsd = false;
+                if (now - s_lastVolPoll >= 60) {
+                    s_lastVolPoll = now;
+                    float curV = GetSystemVolume();
+                    bool curM = GetSystemMute();
+                    if (g_extras.lastSysVol < 0.0f) {
+                        g_extras.lastSysVol = curV;
+                        g_extras.lastSysMute = curM;
+                        g_extras.smoothVolOsd = curV;
+                    }
+                    else if (std::fabs(curV - g_extras.lastSysVol) > 0.004f || curM != g_extras.lastSysMute) {
+                        g_extras.lastSysVol = curV;
+                        g_extras.lastSysMute = curM;
+                        g_music.volume = curV;
+                        if (g_cfg.showVolumeOsd && !g_state.isTucked && !g_state.isHovered) {
+                            g_extras.volumeOsdUntil = now + 1800;
+                            UpdateTargets();
+                        }
+                        volOsdChanged = true;
+                    }
+                }
+                bool hasVolOsdNow = (now < g_extras.volumeOsdUntil);
+                if (s_hadVolOsd && !hasVolOsdNow) {
+                    UpdateTargets();
+                    volOsdChanged = true;
+                }
+                s_hadVolOsd = hasVolOsdNow;
+            }
+
             if (g_cfg.capsLockAlert) {
                 bool capsNow = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
                 if (!g_extras.capsInitialized) {
@@ -2335,7 +2440,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
 
             if (wasAnimating || lyricChanged || g_hasScrolling || needMusicTick || needGameTick || needDiscordTick ||
-                minuteChanged || isInside || g_phoneEvent.hasActiveEvent || g_cfg.petType != 0 || discordChanged || timerTicked) {
+                minuteChanged || isInside || g_phoneEvent.hasActiveEvent || g_cfg.petType != 0 || discordChanged || timerTicked || volOsdChanged) {
                 RenderIsland(hwnd);
             }
         }

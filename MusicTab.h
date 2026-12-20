@@ -3,6 +3,7 @@
 #include "Graphics.h"
 #include "HttpUtils.h"
 #include <audiopolicy.h>
+#include <wrl/client.h>
 
 // COM-интерфейсы Windows 10 / 11 для мгновенного переключения аудиоустройств
 interface DECLSPEC_UUID("f8679f50-850a-41cf-9c72-430f290290c8") IPolicyConfig;
@@ -222,17 +223,25 @@ inline bool CopyShareCardToClipboard(HWND hwnd) {
     g_pRT->Clear(D2D1::ColorF(0.07f, 0.07f, 0.09f, 1.0f));
 
     D2D1_RECT_F fullR = D2D1::RectF(0.0f, 0.0f, static_cast<float>(kCardW), static_cast<float>(kCardH));
+    g_pRT->PushAxisAlignedClip(fullR, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     if (g_pAlbumBitmap) {
-        D2D1_RECT_F bgStretch = D2D1::RectF(-20.0f, -60.0f, kCardW + 20.0f, kCardH + 60.0f);
-        g_pRT->DrawBitmap(g_pAlbumBitmap, bgStretch, 0.28f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-        FillRR(fullR, 0.0f, D2D1::ColorF(0.05f, 0.05f, 0.07f, 0.62f));
+        D2D1_SIZE_F bmpSz = g_pAlbumBitmap->GetSize();
+        if (bmpSz.width > 0.0f && bmpSz.height > 0.0f) {
+            float sc = std::max(static_cast<float>(kCardW) / bmpSz.width, static_cast<float>(kCardH) / bmpSz.height);
+            float dw = bmpSz.width * sc;
+            float dh = bmpSz.height * sc;
+            D2D1_RECT_F bgR = D2D1::RectF(
+                (kCardW - dw) * 0.5f, (kCardH - dh) * 0.5f,
+                (kCardW + dw) * 0.5f, (kCardH + dh) * 0.5f);
+            g_pRT->DrawBitmap(g_pAlbumBitmap, bgR, 0.28f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
+        g_pBrushIcon->SetColor(D2D1::ColorF(0.05f, 0.05f, 0.07f, 0.58f));
+        g_pRT->FillRectangle(fullR, g_pBrushIcon);
     }
-
-    D2D1_RECT_F frameR = D2D1::RectF(1.0f, 1.0f, kCardW - 1.0f, kCardH - 1.0f);
-    g_pRT->DrawRoundedRectangle(D2D1::RoundedRect(frameR, 16.0f, 16.0f), g_pBrushBorder, 1.2f);
+    g_pRT->PopAxisAlignedClip();
 
     // Обложка слева
-    D2D1_RECT_F coverR = D2D1::RectF(24.0f, 24.0f, 134.0f, 134.0f);
+    D2D1_RECT_F coverR = D2D1::RectF(24.0f, 35.0f, 134.0f, 145.0f);
     g_pRT->FillRoundedRectangle(D2D1::RoundedRect(coverR, 14.0f, 14.0f), g_pBrushInputBg);
     if (g_pAlbumBitmap) {
         DrawRoundedBitmap(g_pAlbumBitmap, coverR, 14.0f);
@@ -244,14 +253,9 @@ inline bool CopyShareCardToClipboard(HWND hwnd) {
 
     // Название трека и исполнитель справа
     DrawClippedText(g_music.title, g_pTextFormatHeader,
-        D2D1::RectF(152.0f, 44.0f, kCardW - 22.0f, 80.0f), g_pBrushText);
+        D2D1::RectF(152.0f, 54.0f, kCardW - 22.0f, 90.0f), g_pBrushText);
     DrawClippedText(g_music.artist, g_pTextFormatLeftTitle,
-        D2D1::RectF(152.0f, 80.0f, kCardW - 22.0f, 108.0f), g_pBrushTextMuted);
-
-    // Подпись внизу: Island · Источник
-    std::wstring wm = L"Island  \u00B7  " + g_music.sourceApp;
-    DrawClippedText(wm, g_pTextFormatSmallMuted,
-        D2D1::RectF(24.0f, 146.0f, kCardW - 24.0f, 166.0f), g_pBrushTextMuted);
+        D2D1::RectF(152.0f, 90.0f, kCardW - 22.0f, 118.0f), g_pBrushTextMuted);
 
     g_pRT->EndDraw();
 
@@ -446,6 +450,13 @@ inline float GetSystemVolume() {
     return vol;
 }
 
+inline bool GetSystemMute() {
+    if (!g_pEndpointVolume) return false;
+    BOOL muted = FALSE;
+    if (SUCCEEDED(g_pEndpointVolume->GetMute(&muted))) return muted != FALSE;
+    return false;
+}
+
 inline void SetSystemVolume(float vol) {
     vol = std::clamp(vol, 0.0f, 1.0f);
     g_music.volume = vol;
@@ -506,19 +517,79 @@ inline void UpdateTimelineFromMouse(HWND hwnd, int mouseX) {
     }
 }
 
+inline std::wstring ToLowerUnicode(std::wstring s) {
+    if (!s.empty()) CharLowerBuffW(s.data(), static_cast<DWORD>(s.size()));
+    return s;
+}
+
+inline std::wstring GetExePathByPid(DWORD pid) {
+    if (pid == 0) return L"";
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hProc) return L"";
+
+    wchar_t exePath[MAX_PATH] = {};
+    DWORD sz = MAX_PATH;
+    std::wstring path = QueryFullProcessImageNameW(hProc, 0, exePath, &sz) ? exePath : L"";
+    CloseHandle(hProc);
+    return path;
+}
+
+inline bool IsKnownMediaExe(const std::wstring& exeLow) {
+    if (exeLow.find(L"discord") != std::wstring::npos) return false;
+    return exeLow.find(L"spotify") != std::wstring::npos ||
+        exeLow.find(L"yandex") != std::wstring::npos ||
+        exeLow.find(L"яндекс") != std::wstring::npos ||
+        exeLow.find(L"telegram") != std::wstring::npos ||
+        exeLow.find(L"exteragram") != std::wstring::npos ||
+        exeLow.find(L"ayugram") != std::wstring::npos ||
+        exeLow.find(L"kotatogram") != std::wstring::npos ||
+        exeLow.find(L"64gram") != std::wstring::npos ||
+        exeLow.find(L"unigram") != std::wstring::npos ||
+        exeLow.find(L"meridius") != std::wstring::npos ||
+        exeLow.find(L"aimp") != std::wstring::npos ||
+        exeLow.find(L"vlc") != std::wstring::npos ||
+        exeLow.find(L"foobar") != std::wstring::npos ||
+        exeLow.find(L"itunes") != std::wstring::npos ||
+        exeLow.find(L"applemusic") != std::wstring::npos ||
+        exeLow.find(L"chrome") != std::wstring::npos ||
+        exeLow.find(L"msedge") != std::wstring::npos ||
+        exeLow.find(L"opera") != std::wstring::npos ||
+        exeLow.find(L"brave") != std::wstring::npos ||
+        exeLow.find(L"firefox") != std::wstring::npos;
+}
+
+inline bool DoesExeMatchSource(const std::wstring& exeLow, const std::wstring& srcLow) {
+    if (exeLow.empty()) return false;
+    size_t slash = exeLow.find_last_of(L"\\/");
+    std::wstring name = (slash != std::wstring::npos) ? exeLow.substr(slash + 1) : exeLow;
+    size_t dot = name.rfind(L".exe");
+    if (dot != std::wstring::npos) name = name.substr(0, dot);
+
+    if (!srcLow.empty() && !name.empty() && srcLow.find(name) != std::wstring::npos) return true;
+    if ((srcLow.find(L"yandex") != std::wstring::npos || srcLow.find(L"яндекс") != std::wstring::npos) &&
+        (exeLow.find(L"yandex") != std::wstring::npos || exeLow.find(L"яндекс") != std::wstring::npos)) return true;
+    if ((srcLow.find(L"telegram") != std::wstring::npos || srcLow.find(L"exteragram") != std::wstring::npos ||
+        srcLow.find(L"ayugram") != std::wstring::npos || srcLow.find(L"unigram") != std::wstring::npos) &&
+        (exeLow.find(L"telegram") != std::wstring::npos || exeLow.find(L"exteragram") != std::wstring::npos ||
+            exeLow.find(L"ayugram") != std::wstring::npos || exeLow.find(L"64gram") != std::wstring::npos ||
+            exeLow.find(L"unigram") != std::wstring::npos)) return true;
+    return false;
+}
+
 inline std::wstring PrettifySourceAppName(const std::wstring& rawAppId) {
     if (rawAppId.empty()) return L"Системный плеер";
-    std::wstring low = rawAppId;
-    for (auto& c : low) c = towlower(c);
+    std::wstring low = ToLowerUnicode(rawAppId);
 
     if (low.find(L"spotify") != std::wstring::npos) return L"Spotify";
-    if (low.find(L"yandex") != std::wstring::npos)  return L"Яндекс Музыка";
+    if (low.find(L"yandex") != std::wstring::npos || low.find(L"яндекс") != std::wstring::npos) return L"Яндекс Музыка";
     if (low.find(L"chrome") != std::wstring::npos)  return L"Google Chrome";
     if (low.find(L"msedge") != std::wstring::npos)  return L"Microsoft Edge";
     if (low.find(L"firefox") != std::wstring::npos) return L"Mozilla Firefox";
     if (low.find(L"opera") != std::wstring::npos)   return L"Opera / GX";
     if (low.find(L"brave") != std::wstring::npos)   return L"Brave Browser";
-    if (low.find(L"telegram") != std::wstring::npos || low.find(L"exteragram") != std::wstring::npos) return L"Telegram";
+    if (low.find(L"telegram") != std::wstring::npos || low.find(L"exteragram") != std::wstring::npos ||
+        low.find(L"ayugram") != std::wstring::npos || low.find(L"64gram") != std::wstring::npos ||
+        low.find(L"unigram") != std::wstring::npos) return L"Telegram";
     if (low.find(L"aimp") != std::wstring::npos)    return L"AIMP";
     if (low.find(L"vlc") != std::wstring::npos)     return L"VLC Player";
     if (low.find(L"foobar") != std::wstring::npos)  return L"foobar2000";
@@ -531,24 +602,33 @@ inline std::wstring PrettifySourceAppName(const std::wstring& rawAppId) {
     if (slash != std::wstring::npos) clean = clean.substr(slash + 1);
     size_t dot = clean.rfind(L".exe");
     if (dot != std::wstring::npos) clean = clean.substr(0, dot);
-    if (!clean.empty()) clean[0] = towupper(clean[0]);
+    if (!clean.empty()) CharUpperBuffW(&clean[0], 1);
     return clean;
 }
 
-// --- Резервный поиск музыки через WASAPI + заголовок окна (для Windows 10) ---
 struct Win32WndTitleCtx {
     DWORD targetPid = 0;
+    std::wstring targetExeName;
     std::wstring bestTitle;
 };
 
 inline BOOL CALLBACK EnumMediaWindowByPidProc(HWND hwnd, LPARAM lParam) {
     auto* ctx = reinterpret_cast<Win32WndTitleCtx*>(lParam);
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (pid != ctx->targetPid) return TRUE;
-
     int len = GetWindowTextLengthW(hwnd);
     if (len <= 0 || len > 300) return TRUE;
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    bool pidMatch = (pid == ctx->targetPid);
+
+    // Electron-приложения (Яндекс Музыка, браузеры) крутят звук в дочернем процессе без окна
+    if (!pidMatch) {
+        if (!IsWindowVisible(hwnd) || ctx->targetExeName.empty()) return TRUE;
+        std::wstring p = ToLowerUnicode(GetExePathByPid(pid));
+        size_t sl = p.find_last_of(L"\\/");
+        std::wstring nm = (sl != std::wstring::npos) ? p.substr(sl + 1) : p;
+        if (nm != ctx->targetExeName) return TRUE;
+    }
 
     wchar_t buf[320] = {};
     GetWindowTextW(hwnd, buf, 300);
@@ -557,114 +637,90 @@ inline BOOL CALLBACK EnumMediaWindowByPidProc(HWND hwnd, LPARAM lParam) {
 
     if (IsWindowVisible(hwnd) || ctx->bestTitle.empty()) {
         ctx->bestTitle = t;
-        if (IsWindowVisible(hwnd)) return FALSE;
+        if (IsWindowVisible(hwnd) && pidMatch) return FALSE;
     }
     return TRUE;
 }
 
 inline bool PollFallbackWin32Media(std::wstring& outTitle, std::wstring& outArtist, std::wstring& outSource, bool& outPlaying) {
-    IMMDeviceEnumerator* pEnum = nullptr;
+    using Microsoft::WRL::ComPtr;
+    outPlaying = false;
+
+    ComPtr<IMMDeviceEnumerator> pEnum;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
-        __uuidof(IMMDeviceEnumerator), (void**)&pEnum)) || !pEnum) return false;
+        __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(pEnum.GetAddressOf())))) return false;
 
+    ComPtr<IMMDevice> pRender;
+    if (FAILED(pEnum->GetDefaultAudioEndpoint(eRender, eMultimedia, &pRender))) return false;
+
+    ComPtr<IAudioSessionManager2> pMgr;
+    if (FAILED(pRender->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr,
+        reinterpret_cast<void**>(pMgr.GetAddressOf())))) return false;
+
+    ComPtr<IAudioSessionEnumerator> pSessEnum;
+    if (FAILED(pMgr->GetSessionEnumerator(&pSessEnum))) return false;
+
+    int count = 0;
+    pSessEnum->GetCount(&count);
     bool found = false;
-    IMMDevice* pRender = nullptr;
-    if (SUCCEEDED(pEnum->GetDefaultAudioEndpoint(eRender, eMultimedia, &pRender)) && pRender) {
-        IAudioSessionManager2* pMgr = nullptr;
-        if (SUCCEEDED(pRender->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr, (void**)&pMgr)) && pMgr) {
-            IAudioSessionEnumerator* pSessEnum = nullptr;
-            if (SUCCEEDED(pMgr->GetSessionEnumerator(&pSessEnum)) && pSessEnum) {
-                int count = 0;
-                pSessEnum->GetCount(&count);
 
-                for (int i = 0; i < count; ++i) {
-                    IAudioSessionControl* pCtrl = nullptr;
-                    if (SUCCEEDED(pSessEnum->GetSession(i, &pCtrl)) && pCtrl) {
-                        IAudioSessionControl2* pCtrl2 = nullptr;
-                        if (SUCCEEDED(pCtrl->QueryInterface(__uuidof(IAudioSessionControl2), (void**)&pCtrl2)) && pCtrl2) {
-                            DWORD pid = 0;
-                            pCtrl2->GetProcessId(&pid);
-                            if (pid != 0) {
-                                HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-                                if (hProc) {
-                                    wchar_t exePath[MAX_PATH] = {};
-                                    DWORD sz = MAX_PATH;
-                                    if (QueryFullProcessImageNameW(hProc, 0, exePath, &sz)) {
-                                        std::wstring low(exePath);
-                                        for (auto& c : low) c = towlower(c);
+    for (int i = 0; i < count; ++i) {
+        ComPtr<IAudioSessionControl> pCtrl;
+        ComPtr<IAudioSessionControl2> pCtrl2;
+        if (FAILED(pSessEnum->GetSession(i, &pCtrl)) || FAILED(pCtrl.As(&pCtrl2))) continue;
 
-                                        bool isMediaApp =
-                                            low.find(L"spotify") != std::wstring::npos ||
-                                            low.find(L"yandexmusic") != std::wstring::npos ||
-                                            low.find(L"meridius") != std::wstring::npos ||
-                                            low.find(L"aimp") != std::wstring::npos ||
-                                            low.find(L"vlc") != std::wstring::npos ||
-                                            low.find(L"foobar") != std::wstring::npos ||
-                                            low.find(L"itunes") != std::wstring::npos ||
-                                            low.find(L"applemusic") != std::wstring::npos ||
-                                            low.find(L"chrome") != std::wstring::npos ||
-                                            low.find(L"msedge") != std::wstring::npos ||
-                                            low.find(L"opera") != std::wstring::npos ||
-                                            low.find(L"brave") != std::wstring::npos ||
-                                            low.find(L"firefox") != std::wstring::npos;
+        DWORD pid = 0;
+        pCtrl2->GetProcessId(&pid);
+        std::wstring exePath = GetExePathByPid(pid);
+        if (exePath.empty()) continue;
 
-                                        if (isMediaApp && low.find(L"discord") == std::wstring::npos) {
-                                            float peak = 0.0f;
-                                            IAudioMeterInformation* pMeter = nullptr;
-                                            if (SUCCEEDED(pCtrl2->QueryInterface(__uuidof(IAudioMeterInformation), (void**)&pMeter)) && pMeter) {
-                                                pMeter->GetPeakValue(&peak);
-                                                pMeter->Release();
-                                            }
-                                            AudioSessionState st = AudioSessionStateInactive;
-                                            pCtrl->GetState(&st);
-                                            bool activeAudio = (st == AudioSessionStateActive || peak > 0.002f);
+        std::wstring low = ToLowerUnicode(exePath);
+        if (!IsKnownMediaExe(low)) continue;
 
-                                            Win32WndTitleCtx wctx{ pid, L"" };
-                                            EnumWindows(EnumMediaWindowByPidProc, reinterpret_cast<LPARAM>(&wctx));
+        float peak = 0.0f;
+        ComPtr<IAudioMeterInformation> pMeter;
+        if (SUCCEEDED(pCtrl2.As(&pMeter))) pMeter->GetPeakValue(&peak);
 
-                                            if (!wctx.bestTitle.empty() && (activeAudio || !found)) {
-                                                std::wstring rawT = wctx.bestTitle;
-                                                for (const wchar_t* sfx : { L" - Google Chrome", L" - Microsoft\x200B Edge", L" - Microsoft Edge",
-                                                    L" - Opera", L" - Brave", L" — Mozilla Firefox", L" - Mozilla Firefox", L" - VLC media player" }) {
-                                                    size_t p = rawT.rfind(sfx);
-                                                    if (p != std::wstring::npos) rawT = rawT.substr(0, p);
-                                                }
+        bool hasSoundNow = (peak > 0.0005f);
+        if (!hasSoundNow && found) continue;
 
-                                                outSource = PrettifySourceAppName(exePath);
-                                                size_t dash = rawT.find(L" - ");
-                                                if (dash == std::wstring::npos) dash = rawT.find(L" \u2014 ");
-                                                if (dash != std::wstring::npos) {
-                                                    outArtist = rawT.substr(0, dash);
-                                                    outTitle = rawT.substr(dash + 3);
-                                                }
-                                                else {
-                                                    outTitle = rawT;
-                                                    outArtist = outSource;
-                                                }
-                                                static ULONGLONG s_lastSoundTick = 0;
-                                                ULONGLONG nowSound = GetTickCount64();
-                                                if (peak > 0.0005f) s_lastSoundTick = nowSound;
-                                                outPlaying = (nowSound - s_lastSoundTick < 700);
-                                                found = true;
-                                            }
-                                        }
-                                    }
-                                    CloseHandle(hProc);
-                                }
-                            }
-                            pCtrl2->Release();
-                        }
-                        pCtrl->Release();
-                    }
-                    if (found && outPlaying) break;
-                }
-                pSessEnum->Release();
-            }
-            pMgr->Release();
+        size_t sl = low.find_last_of(L"\\/");
+        std::wstring exeName = (sl != std::wstring::npos) ? low.substr(sl + 1) : low;
+        Win32WndTitleCtx wctx{ pid, exeName, L"" };
+        EnumWindows(EnumMediaWindowByPidProc, reinterpret_cast<LPARAM>(&wctx));
+
+        std::wstring rawT = wctx.bestTitle;
+        if (rawT.empty() && !hasSoundNow) continue;
+
+        for (const wchar_t* sfx : { L" - Google Chrome", L" - Microsoft\x200B Edge", L" - Microsoft Edge",
+            L" - Opera", L" - Brave", L" — Mozilla Firefox", L" - Mozilla Firefox", L" - VLC media player" }) {
+            size_t p = rawT.rfind(sfx);
+            if (p != std::wstring::npos) rawT = rawT.substr(0, p);
         }
-        pRender->Release();
+
+        outSource = PrettifySourceAppName(exePath);
+        if (rawT.empty()) {
+            outTitle = outSource;
+            outArtist = L"Воспроизведение";
+        }
+        else {
+            size_t dash = rawT.find(L" - ");
+            if (dash == std::wstring::npos) dash = rawT.find(L" \u2014 ");
+            if (dash != std::wstring::npos) {
+                outArtist = rawT.substr(0, dash);
+                outTitle = rawT.substr(dash + 3);
+            }
+            else {
+                outTitle = rawT;
+                outArtist = outSource;
+            }
+        }
+
+        outPlaying = hasSoundNow;
+        found = true;
+        if (outPlaying) break;
     }
-    pEnum->Release();
+
     return found;
 }
 
@@ -770,86 +826,55 @@ inline void FetchLyricsAsync(HWND hwnd, std::wstring artist, std::wstring title)
 }
 
 // Проверяет через микшер Windows (WASAPI), идёт ли сейчас реальный звук от плеера
-inline bool IsMediaAppPlayingAudio(const std::wstring& rawSourceId) {
-    IMMDeviceEnumerator* pEnum = nullptr;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
-        __uuidof(IMMDeviceEnumerator), (void**)&pEnum)) || !pEnum) return false;
-
-    std::wstring srcLow = rawSourceId;
-    for (auto& c : srcLow) c = towlower(c);
-
+struct MediaAudioProbe {
+    bool matchedSession = false;
     bool hasSound = false;
-    IMMDevice* pRender = nullptr;
-    if (SUCCEEDED(pEnum->GetDefaultAudioEndpoint(eRender, eMultimedia, &pRender)) && pRender) {
-        IAudioSessionManager2* pMgr = nullptr;
-        if (SUCCEEDED(pRender->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr, (void**)&pMgr)) && pMgr) {
-            IAudioSessionEnumerator* pSessEnum = nullptr;
-            if (SUCCEEDED(pMgr->GetSessionEnumerator(&pSessEnum)) && pSessEnum) {
-                int count = 0;
-                pSessEnum->GetCount(&count);
-                for (int i = 0; i < count; ++i) {
-                    IAudioSessionControl* pCtrl = nullptr;
-                    if (SUCCEEDED(pSessEnum->GetSession(i, &pCtrl)) && pCtrl) {
-                        IAudioSessionControl2* pCtrl2 = nullptr;
-                        if (SUCCEEDED(pCtrl->QueryInterface(__uuidof(IAudioSessionControl2), (void**)&pCtrl2)) && pCtrl2) {
-                            DWORD pid = 0;
-                            pCtrl2->GetProcessId(&pid);
-                            if (pid != 0) {
-                                HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-                                if (hProc) {
-                                    wchar_t exePath[MAX_PATH] = {};
-                                    DWORD sz = MAX_PATH;
-                                    if (QueryFullProcessImageNameW(hProc, 0, exePath, &sz)) {
-                                        std::wstring exe(exePath);
-                                        for (auto& c : exe) c = towlower(c);
+};
 
-                                        // Игнорируем Discord и ищем совпадение с источником SMTC или популярными плеерами
-                                        if (exe.find(L"discord") == std::wstring::npos) {
-                                            size_t slash = exe.find_last_of(L"\\/");
-                                            std::wstring exeName = (slash != std::wstring::npos) ? exe.substr(slash + 1) : exe;
-                                            size_t dot = exeName.rfind(L".exe");
-                                            if (dot != std::wstring::npos) exeName = exeName.substr(0, dot);
+inline MediaAudioProbe ProbeMediaAudioForSource(const std::wstring& rawSourceId) {
+    using Microsoft::WRL::ComPtr;
+    MediaAudioProbe out;
 
-                                            bool match = (!srcLow.empty() && !exeName.empty() && srcLow.find(exeName) != std::wstring::npos) ||
-                                                exeName.find(L"chrome") != std::wstring::npos ||
-                                                exeName.find(L"msedge") != std::wstring::npos ||
-                                                exeName.find(L"yandex") != std::wstring::npos ||
-                                                exeName.find(L"spotify") != std::wstring::npos ||
-                                                exeName.find(L"meridius") != std::wstring::npos ||
-                                                exeName.find(L"opera") != std::wstring::npos ||
-                                                exeName.find(L"firefox") != std::wstring::npos ||
-                                                exeName.find(L"brave") != std::wstring::npos ||
-                                                exeName.find(L"aimp") != std::wstring::npos;
+    ComPtr<IMMDeviceEnumerator> pEnum;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+        __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(pEnum.GetAddressOf())))) return out;
 
-                                            if (match) {
-                                                IAudioMeterInformation* pMeter = nullptr;
-                                                if (SUCCEEDED(pCtrl2->QueryInterface(__uuidof(IAudioMeterInformation), (void**)&pMeter)) && pMeter) {
-                                                    float peak = 0.0f;
-                                                    if (SUCCEEDED(pMeter->GetPeakValue(&peak)) && peak > 0.0005f) {
-                                                        hasSound = true;
-                                                    }
-                                                    pMeter->Release();
-                                                }
-                                            }
-                                        }
-                                    }
-                                    CloseHandle(hProc);
-                                }
-                            }
-                            pCtrl2->Release();
-                        }
-                        pCtrl->Release();
-                    }
-                    if (hasSound) break;
-                }
-                pSessEnum->Release();
-            }
-            pMgr->Release();
+    ComPtr<IMMDevice> pRender;
+    if (FAILED(pEnum->GetDefaultAudioEndpoint(eRender, eMultimedia, &pRender))) return out;
+
+    ComPtr<IAudioSessionManager2> pMgr;
+    if (FAILED(pRender->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr,
+        reinterpret_cast<void**>(pMgr.GetAddressOf())))) return out;
+
+    ComPtr<IAudioSessionEnumerator> pSessEnum;
+    if (FAILED(pMgr->GetSessionEnumerator(&pSessEnum))) return out;
+
+    std::wstring srcLow = ToLowerUnicode(rawSourceId);
+    int count = 0;
+    pSessEnum->GetCount(&count);
+
+    for (int i = 0; i < count; ++i) {
+        ComPtr<IAudioSessionControl> pCtrl;
+        ComPtr<IAudioSessionControl2> pCtrl2;
+        if (FAILED(pSessEnum->GetSession(i, &pCtrl)) || FAILED(pCtrl.As(&pCtrl2))) continue;
+
+        DWORD pid = 0;
+        pCtrl2->GetProcessId(&pid);
+        std::wstring exeLow = ToLowerUnicode(GetExePathByPid(pid));
+        if (exeLow.empty() || exeLow.find(L"discord") != std::wstring::npos) continue;
+
+        if (!DoesExeMatchSource(exeLow, srcLow) && !(srcLow.empty() && IsKnownMediaExe(exeLow))) continue;
+
+        out.matchedSession = true;
+        ComPtr<IAudioMeterInformation> pMeter;
+        float peak = 0.0f;
+        if (SUCCEEDED(pCtrl2.As(&pMeter)) && SUCCEEDED(pMeter->GetPeakValue(&peak)) && peak > 0.0005f) {
+            out.hasSound = true;
+            break;
         }
-        pRender->Release();
     }
-    pEnum->Release();
-    return hasSound;
+
+    return out;
 }
 
 inline void StartMusicWorker(HWND hwnd) {
@@ -897,7 +922,9 @@ inline void StartMusicWorker(HWND hwnd) {
 
                 GlobalSystemMediaTransportControlsSession session{ nullptr };
                 if (manager) {
-                    session = manager.GetCurrentSession();
+                    auto curSess = manager.GetCurrentSession();
+                    session = curSess;
+                    int bestScore = -1;
                     try {
                         auto sessions = manager.GetSessions();
                         if (sessions) {
@@ -905,12 +932,32 @@ inline void StartMusicWorker(HWND hwnd) {
                             for (uint32_t i = 0; i < cnt; ++i) {
                                 auto s = sessions.GetAt(i);
                                 if (!s) continue;
-                                auto pInfo = s.GetPlaybackInfo();
-                                if (pInfo && pInfo.PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing) {
-                                    session = s;
-                                    break;
+
+                                bool sPlaying = false;
+                                try {
+                                    auto pInfo = s.GetPlaybackInfo();
+                                    if (pInfo) {
+                                        sPlaying = (pInfo.PlaybackStatus() ==
+                                            GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+                                    }
                                 }
-                                if (!session) session = s;
+                                catch (...) {}
+
+                                std::wstring sApp;
+                                try { sApp = s.SourceAppUserModelId().c_str(); }
+                                catch (...) {}
+                                MediaAudioProbe probe = ProbeMediaAudioForSource(sApp);
+
+                                int score = 0;
+                                if (sPlaying && probe.hasSound) score = 4;
+                                else if (probe.hasSound) score = 3;
+                                else if (sPlaying) score = 2;
+                                else if (curSess && s.SourceAppUserModelId() == curSess.SourceAppUserModelId()) score = 1;
+
+                                if (score > bestScore) {
+                                    bestScore = score;
+                                    session = s;
+                                }
                             }
                         }
                     }
@@ -992,22 +1039,34 @@ inline void StartMusicWorker(HWND hwnd) {
                         }
                         catch (...) {}
 
-                        // Сверяем статус SMTC с реальным звуком плеера в микшере Windows (WASAPI)
                         static ULONGLONG s_lastMediaSoundTick = 0;
+                        static std::wstring s_lastSoundSource;
                         ULONGLONG curMs = GetTickCount64();
-                        bool soundNow = IsMediaAppPlayingAudio(rawSource);
-                        if (soundNow) s_lastMediaSoundTick = curMs;
+                        MediaAudioProbe audioProbe = ProbeMediaAudioForSource(rawSource);
+                        if (rawSource != s_lastSoundSource) {
+                            s_lastSoundSource = rawSource;
+                            s_lastMediaSoundTick = curMs;
+                        }
+                        if (audioProbe.hasSound) s_lastMediaSoundTick = curMs;
 
                         if (curMs < g_mediaCmdGraceUntil.load()) {
-                            // Пока плеер применяет наш клик (450 мс), держим выбранную иконку
                             isPlaying = g_music.isPlaying;
                         }
-                        else if (g_music.volume > 0.01f) {
-                            if (soundNow) {
-                                isPlaying = true; // Звук реально идёт -> точно играет (даже если SMTC залип на Paused)
+                        else if (g_music.volume > 0.01f && audioProbe.matchedSession) {
+                            if (audioProbe.hasSound) {
+                                isPlaying = true;
                             }
-                            else if (curMs - s_lastMediaSoundTick > 900) {
-                                isPlaying = false; // Тишина больше 0.9 сек -> точно на паузе
+                            else if (curMs - s_lastMediaSoundTick > 1400) {
+                                isPlaying = false;
+                            }
+                        }
+
+                        // Если SMTC-сессия (например, браузер) на паузе, отдаём приоритет приложению, которое реально играет сейчас
+                        if (!isPlaying) {
+                            std::wstring fbT, fbA, fbS;
+                            bool fbP = false;
+                            if (PollFallbackWin32Media(fbT, fbA, fbS, fbP) && fbP) {
+                                handledBySmtc = false;
                             }
                         }
 
@@ -1075,7 +1134,7 @@ inline void StartMusicWorker(HWND hwnd) {
                         UINT decodedW = 0, decodedH = 0;
                         std::vector<uint8_t> decodedPixels;
 
-                        if (shouldCheckCover && pWicFactory) {
+                        if (handledBySmtc && shouldCheckCover && pWicFactory) {
                             if (coverRecheckTicks > 0) --coverRecheckTicks;
                             try {
                                 auto thumbRef = props.Thumbnail();
@@ -1136,7 +1195,7 @@ inline void StartMusicWorker(HWND hwnd) {
                             catch (...) {}
                         }
 
-                        if (trackChanged || stateChanged || timeChanged || coverUpdated || coverCleared) {
+                        if (handledBySmtc && (trackChanged || stateChanged || timeChanged || coverUpdated || coverCleared)) {
                             auto* res = new MusicResult();
                             res->title = title;
                             res->artist = artist;
@@ -1542,16 +1601,6 @@ inline void DrawMusicTab(float left, float top, float right, double livePos, con
         g_hasScrolling = true;
     }
 
-    // Атмосферный фон из обложки трека
-    if (g_cfg.fxVinylBackdrop && g_pAlbumBitmap) {
-        D2D1_RECT_F bgRect = D2D1::RectF(left + 4.0f, top + 36.0f, right - 4.0f, top + g_state.curH - 4.0f);
-        g_pRT->PushAxisAlignedClip(bgRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        D2D1_RECT_F stretchR = D2D1::RectF(left - 20.0f, top - 40.0f, right + 20.0f, top + g_state.curH + 40.0f);
-        g_pRT->DrawBitmap(g_pAlbumBitmap, stretchR, 0.16f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-        FillRR(bgRect, 14.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.36f));
-        g_pRT->PopAxisAlignedClip();
-    }
-
     // Кнопка меню «⋯» (или «×» когда меню открыто)
     D2D1_RECT_F moreBtn = GetMusicMoreBtnRect();
     bool hotMore = PtInRectF(moreBtn, mp.x, mp.y);
@@ -1640,20 +1689,41 @@ inline void DrawMusicTab(float left, float top, float right, double livePos, con
             }
         }
         else {
-            // Вкладка «Поделиться»: предпросмотр карточки с обложкой и названием
+            // Вкладка «Поделиться»: предпросмотр карточки со скруглённой маской
             D2D1_RECT_F card = GetShareCardRect();
             bool hotCard = PtInRectF(card, mp.x, mp.y);
+            D2D1_ROUNDED_RECT cardRR = D2D1::RoundedRect(card, 12.0f, 12.0f);
 
-            g_pRT->PushAxisAlignedClip(card, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             FillRR(card, 12.0f, D2D1::ColorF(0.08f, 0.08f, 0.10f, 0.94f));
             if (g_pAlbumBitmap) {
-                D2D1_RECT_F bgR = D2D1::RectF(card.left - 12.0f, card.top - 40.0f, card.right + 12.0f, card.bottom + 40.0f);
-                g_pRT->DrawBitmap(g_pAlbumBitmap, bgR, 0.22f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-                FillRR(card, 12.0f, D2D1::ColorF(0.04f, 0.04f, 0.06f, 0.55f));
-            }
-            g_pRT->PopAxisAlignedClip();
+                ID2D1RoundedRectangleGeometry* pCardGeo = nullptr;
+                ID2D1Layer* pCardLayer = nullptr;
+                if (SUCCEEDED(g_pD2DFactory->CreateRoundedRectangleGeometry(cardRR, &pCardGeo)) &&
+                    SUCCEEDED(g_pRT->CreateLayer(&pCardLayer))) {
+                    g_pRT->PushLayer(D2D1::LayerParameters(card, pCardGeo), pCardLayer);
 
-            g_pRT->DrawRoundedRectangle(D2D1::RoundedRect(card, 12.0f, 12.0f),
+                    D2D1_SIZE_F bmpSz = g_pAlbumBitmap->GetSize();
+                    if (bmpSz.width > 0.0f && bmpSz.height > 0.0f) {
+                        float cw = card.right - card.left;
+                        float ch = card.bottom - card.top;
+                        float sc = std::max(cw / bmpSz.width, ch / bmpSz.height);
+                        float dw = bmpSz.width * sc;
+                        float dh = bmpSz.height * sc;
+                        float cx = (card.left + card.right) * 0.5f;
+                        float cy = (card.top + card.bottom) * 0.5f;
+                        D2D1_RECT_F bgR = D2D1::RectF(cx - dw * 0.5f, cy - dh * 0.5f, cx + dw * 0.5f, cy + dh * 0.5f);
+                        g_pRT->DrawBitmap(g_pAlbumBitmap, bgR, 0.24f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                    }
+                    g_pBrushIcon->SetColor(D2D1::ColorF(0.04f, 0.04f, 0.06f, 0.52f));
+                    g_pRT->FillRectangle(card, g_pBrushIcon);
+
+                    g_pRT->PopLayer();
+                }
+                if (pCardLayer) pCardLayer->Release();
+                if (pCardGeo) pCardGeo->Release();
+            }
+
+            g_pRT->DrawRoundedRectangle(cardRR,
                 hotCard ? g_pBrushAccent : g_pBrushBorder, hotCard ? 1.3f : 1.0f);
 
             D2D1_RECT_F cCover = D2D1::RectF(card.left + 14.0f, card.top + 14.0f, card.left + 80.0f, card.top + 80.0f);
@@ -1669,10 +1739,6 @@ inline void DrawMusicTab(float left, float top, float right, double livePos, con
                 D2D1::RectF(card.left + 92.0f, card.top + 22.0f, card.right - 14.0f, card.top + 44.0f), g_pBrushText);
             DrawClippedText(g_music.artist, g_pTextFormatLeftSub,
                 D2D1::RectF(card.left + 92.0f, card.top + 44.0f, card.right - 14.0f, card.top + 64.0f), g_pBrushTextMuted);
-
-            std::wstring wm = L"Island \u00B7 " + g_music.sourceApp;
-            DrawClippedText(wm, g_pTextFormatSmallMuted,
-                D2D1::RectF(card.left + 14.0f, card.bottom - 20.0f, card.right - 150.0f, card.bottom - 4.0f), g_pBrushTextMuted);
 
             D2D1_RECT_F hintPill = D2D1::RectF(card.right - 144.0f, card.bottom - 26.0f, card.right - 10.0f, card.bottom - 6.0f);
             FillRR(hintPill, 7.0f, hotCard ? ColorFromRef(GetActiveAccentRef(), 0.32f) : D2D1::ColorF(1, 1, 1, 0.10f));
@@ -1709,11 +1775,6 @@ inline void DrawMusicTab(float left, float top, float right, double livePos, con
         D2D1_RECT_F syncBtn = GetMusicSyncBtnRect();
         bool hotSync = PtInRectF(syncBtn, mp.x, mp.y);
         bool hasOffset = (g_cfg.lyricOffsetMs != 0);
-        if (hotSync || g_music.isSyncOpen || hasOffset) {
-            FillRR(syncBtn, 8.0f, g_music.isSyncOpen
-                ? ColorFromRef(GetActiveAccentRef(), 0.26f)
-                : D2D1::ColorF(1.0f, 1.0f, 1.0f, hotSync ? 0.14f : 0.06f));
-        }
         g_pRT->DrawText(L"\u00B1", 1, g_pTextFormatTitle, syncBtn,
             (g_music.isSyncOpen || hasOffset || hotSync) ? g_pBrushAccent : g_pBrushTextMuted);
 }
